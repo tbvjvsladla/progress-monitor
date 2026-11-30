@@ -211,11 +211,12 @@ class Sandbox:
     def kinds(self, cell: str | None = None) -> list[str]:
         return [item["kind"] for item in self.ok("status")["actionable"] if cell is None or item.get("cell") == cell]
 
-    def assert_lint(self) -> None:
+    def assert_lint(self, code: int = 0) -> dict:
         self.case.assertTrue(LINT.is_file(), f"lint script is missing: {LINT}")
         done = subprocess.run([sys.executable, "-B", str(LINT), str(self.inst), "--root", str(self.tmp)],
                               capture_output=True, text=True)
-        self.case.assertEqual(done.returncode, 0, done.stdout)
+        self.case.assertEqual(done.returncode, code, done.stdout)
+        return json.loads(done.stdout)
 
     def spec(self, name: str, group: str, **extra) -> str:
         path = self.tmp / f"spec-{name}.json"
@@ -609,6 +610,47 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(sb.receipts(), [])
         self.assertEqual(sb.ok("status")["groups"][0]["gate"], "pending")
 
+    def test_running_change_waits_for_a_newly_declared_dependency(self):
+        sb = Sandbox(self)
+        sb.ok("phase", "start", "a2", "prepare")
+        sb.ok("phase", "close", "a2", "prepare")
+        sb.ok("phase", "start", "a2", "change")
+        sb.set_cell("a2", needs=["a1"])
+
+        status = sb.ok("status")
+        a2 = next(cell for cell in status["cells"] if cell["cell"] == "a2")
+        self.assertEqual(a2["phases"]["change"]["blocked_by"], ["needs a1: its change is not done"])
+        self.assertFalse(any(item.get("cell") == "a2" for item in status["actionable"]))
+        self.assertEqual(sb.no("phase", "close", "a2", "change")["refused"], "conditions-unmet")
+        phase = sb.phase("a2", "change")                                # refused before the proof ran
+        self.assertEqual((phase["state"], phase["attempt"], phase["proof"]["source"]), ("running", 1, None))
+        self.assertEqual(sorted((sb.inst / "logs").glob("a2-change-*")), [])
+        self.assertEqual(sb.no("phase", "retry", "a2", "change")["refused"], "conditions-unmet")
+
+        sb.finish("a1")
+        sb.ok("phase", "close", "a2", "change")
+        self.assertEqual(sb.phase("a2", "change")["attempt"], 1)
+
+    def test_needs_left_null_or_naming_the_cell_itself(self):
+        sb = Sandbox(self)
+        sb.edit_decl(lambda d: next(g for g in d["groups"] if g["group"] == "g-b").update(provides=["multi"]))
+        sb.set_cell("a1", needs=None, requires=["multi"])               # a hand-edited declaration
+        sb.ok("cell", "move", "a1", "g-b", "--reason", "multi exists only from g-b")
+        sb.ok("phase", "start", "a1", "prepare")
+        sb.ok("phase", "close", "a1", "prepare")
+        sb.ok("phase", "start", "a1", "change")
+        a1 = next(cell for cell in sb.ok("status")["cells"] if cell["cell"] == "a1")
+        self.assertNotIn("blocked_by", a1["phases"]["change"])
+        sb.ok("phase", "close", "a1", "change")
+
+        sb.ok("phase", "start", "a2", "prepare")
+        sb.ok("phase", "close", "a2", "prepare")
+        sb.ok("phase", "start", "a2", "change")
+        sb.set_cell("a2", needs=["a2"])                                 # its own prepare stays done
+        a2 = next(cell for cell in sb.ok("status")["cells"] if cell["cell"] == "a2")
+        self.assertEqual(a2["phases"]["change"]["blocked_by"], ["needs a2: its change is not done"])
+        self.assertEqual(sb.no("phase", "close", "a2", "change")["problems"], ["needs a2: its change is not done"])
+
     def test_gate_pass_closes_unmarked_only(self):
         sb = Sandbox(self)
         sb.set_cell("a2", review="judgment")
@@ -810,8 +852,18 @@ class TransitionTests(unittest.TestCase):
 
     def test_waiting_cell_does_not_block_others(self):
         sb = Sandbox(self)
+        sb.ok("phase", "start", "a2", "prepare")
         asked = sb.ok("hitl", "open", "--cell", "a1", "--kind", "criteria", "--question", "which way?")
         self.assertEqual(sb.cell("a1")["state"], "waiting")
+        actions = {(item["kind"], item.get("cell")) for item in sb.ok("status")["actionable"]}
+        self.assertIn(("phase-running", "a2"), actions)
+        self.assertNotIn(("phase-start", "a1"), actions)
+        sb.ok("phase", "close", "a2", "prepare")
+        self.assertTrue(any(item["kind"] == "phase-start" and item.get("cell") == "a2"
+                            for item in sb.ok("status")["actionable"]))
+        refused = sb.no("gate", "run", "g-a")
+        self.assertEqual(refused["refused"], "members-not-done")
+        self.assertIn("a1 is waiting", refused["problems"])
         sb.finish("b1")
         sb.ok("gate", "run", "g-b")
         self.assertEqual((sb.group_state("g-a"), sb.group_state("g-b")), ("기다림", "통과"))
@@ -982,6 +1034,32 @@ class HookTests(unittest.TestCase):
         self.assertIn("phase retry a1 prepare", out["reason"])
         self.assertEqual([e["directive"] for e in sb.events("hang")], ["retry"])
 
+    def test_hook_excludes_answered_cell_wait_from_phase_budget(self):
+        sb = Sandbox(self, budgets={"phase_minutes": 60})
+        sb.ok("phase", "start", "a1", "prepare")
+        question = sb.ok("hitl", "open", "--cell", "a1", "--kind", "decision", "--question", "Choose a path")
+        sb.ok("hitl", "answer", question["id"], "--ref", "plan.md")
+        moment = datetime.now(timezone.utc)
+        path = sb.inst / "cells" / "a1" / "phases" / "prepare.status.json"
+        state = sb.read(path)
+        state["started"] = (moment - timedelta(hours=3, minutes=5)).isoformat()
+        sb.write(path, state)
+        journey = sb.inst / "journey.jsonl"
+        events = [json.loads(line) for line in journey.read_text(encoding="utf-8").splitlines()]
+        for event in events:
+            if event.get("id") == question["id"]:
+                minutes_ago = 165 if event["event"] == "hitl" else 25
+                event["utc"] = (moment - timedelta(minutes=minutes_ago)).isoformat()
+        journey.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        tasks = [{"id": "t1", "type": "shell", "status": "running"}]
+        self.assertIsNone(sb.hook(background_tasks=tasks))
+        self.assertEqual(sb.events("hang"), [])
+
+        state["started"] = (moment - timedelta(hours=4)).isoformat()
+        sb.write(path, state)
+        result = sb.hook(background_tasks=tasks)
+        self.assertIn("phase retry a1 prepare", result["reason"])
+
     def test_hook_refused_fail_is_stall(self):
         sb = Sandbox(self)
         sb.ok("cell", "cancel", "a1", "--reason", "out of scope")
@@ -1034,6 +1112,321 @@ class HookTests(unittest.TestCase):
         self.assertIn("브리핑", sb.hook()["hookSpecificOutput"]["additionalContext"])
         sb.ok("brief", "--done", "briefing.md")
         self.assertFalse(sb.ok("status")["briefing_due"]["hours"])
+
+
+class PauseTests(unittest.TestCase):
+    """pause and resume: a campaign steps aside without closing, another one opens, and it comes back."""
+
+    def setUp(self):
+        self.sb = Sandbox(self, opened=False)
+        second = self.sb.base / "camp2"                                 # a second, unopened instance
+        shutil.copytree(self.sb.inst, second)
+        decl = Sandbox.read(second / "campaign.json")
+        decl["id"] = "camp2"
+        Sandbox.write(second / "campaign.json", decl)
+
+    def active(self) -> str | None:
+        path = self.sb.base / "ACTIVE"
+        return path.read_text(encoding="utf-8").strip() if path.exists() else None
+
+    def make_active(self, name: str) -> None:
+        (self.sb.base / "ACTIVE").write_text(name + "\n", encoding="utf-8")
+
+    def running(self, group: str) -> Path:
+        """A gate record that looks like a run another live process has started."""
+        sleeper = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        path = self.sb.inst / "gates" / f"{group}.status.json"
+        Sandbox.write(path, {"schema_version": 2, "group": group, "state": "pending", "runs": 1,
+                             "started": datetime.now(timezone.utc).isoformat(), "ended": None, "members": [],
+                             "hitl": None, "checks": [], "pid": sleeper.pid})
+        return path
+
+    def read_only(self, path: Path, mode: int) -> int:
+        """Set a mode that keeps this user from writing there; the old mode comes back when the test ends."""
+        old = path.stat().st_mode & 0o7777
+        os.chmod(path, mode)
+        self.addCleanup(os.chmod, path, old)
+        return old
+
+    def test_pause_lets_another_campaign_open(self):
+        sb = self.sb
+        sb.ok("open")
+        out = sb.ok("pause", "--reason", "another campaign goes first")
+        self.assertEqual(out["paused"], "camp")
+        self.assertIn("resume camp --reason", out["resume"])
+        self.assertNotIn("skills", out)
+        self.assertIsNone(self.active())
+        self.assertEqual([e["reason"] for e in sb.events("campaign-pause")], ["another campaign goes first"])
+        sb.assert_lint()
+
+        self.make_active("camp2")
+        self.assertEqual(sb.ok("open")["campaign"], "camp2")
+        (sb.base / "ACTIVE").unlink()                                   # camp2 ends by clearing ACTIVE
+
+        out = sb.ok("resume", "camp", "--reason", "back to the first campaign")
+        self.assertEqual(out["resumed"], "camp")
+        self.assertEqual(self.active(), "camp")
+        resumed = sb.events("campaign-resume")
+        self.assertEqual(len(resumed), 1)
+        self.assertIsInstance(resumed[0]["paused_seconds"], float)
+        self.assertGreaterEqual(resumed[0]["paused_seconds"], 0)
+        self.assertEqual(resumed[0]["paused_seconds"], out["paused_seconds"])
+        sb.ok("status")
+        sb.assert_lint()
+
+    def test_refusals_leave_active_alone(self):
+        sb = self.sb
+        self.make_active("camp2")                                       # not opened yet
+        self.assertEqual(sb.no("pause", "--reason", "step aside")["refused"], "not-open")
+        self.assertEqual(self.active(), "camp2")
+        self.assertEqual((sb.base / "camp2" / "journey.jsonl").read_text(encoding="utf-8"), "")
+
+        self.make_active("camp")
+        sb.ok("open")
+        self.assertIn("--reason", sb.no("pause", "--reason", " ", code=2)["error"])
+        running = self.running("g-a")
+        out = sb.no("pause", "--reason", "step aside")
+        self.assertEqual((out["refused"], out["groups"]), ("gate-running", ["g-a"]))
+        self.assertEqual(self.active(), "camp")
+        self.assertEqual(sb.events("campaign-pause"), [])
+        running.unlink()
+        sb.ok("pause", "--reason", "step aside")
+        self.assertIsNone(self.active())
+
+    def test_pause_waits_for_a_running_final_check(self):
+        sb = self.sb
+        sb.ok("open")
+        self.running("_final")
+        out = sb.no("pause", "--reason", "step aside")
+        self.assertEqual((out["refused"], out["groups"]), ("gate-running", ["_final"]))
+        self.assertEqual(self.active(), "camp")
+
+    def test_resume_refuses_another_active_and_unpaused(self):
+        sb = self.sb
+        sb.ok("open")
+        out = sb.no("resume", "camp", "--reason", "come back")
+        self.assertEqual((out["refused"], out["state"]), ("not-paused", "open"))
+        self.assertEqual(self.active(), "camp")
+
+        sb.ok("pause", "--reason", "step aside")
+        self.make_active("camp2")
+        out = sb.no("resume", "camp", "--reason", "come back")
+        self.assertEqual((out["refused"], out["campaign"]), ("another-campaign-active", "camp2"))
+        self.assertIn("pause --reason", out["hint"])
+        self.assertEqual(self.active(), "camp2")
+
+        (sb.base / "ACTIVE").unlink()
+        out = sb.no("resume", "camp2", "--reason", "it was never opened")
+        self.assertEqual(out["refused"], "not-paused")
+        self.assertNotIn("state", out)
+        self.assertIsNone(self.active(), "the ACTIVE this resume wrote is taken back")
+
+        self.assertIn("not a campaign instance", sb.no("resume", "nope", "--reason", "come back", code=2)["error"])
+        self.assertIsNone(self.active())
+        self.assertEqual(sb.events("campaign-resume"), [])
+
+    def test_paused_time_is_not_counted_against_the_phase_budget(self):
+        sb = self.sb
+        sb.ok("open")
+        sb.ok("phase", "start", "a1", "prepare")
+        moment = datetime.now(timezone.utc)
+        tasks = [{"id": "t1", "type": "shell", "status": "running"}]
+        path = sb.inst / "cells" / "a1" / "phases" / "prepare.status.json"
+        journey = sb.inst / "journey.jsonl"
+
+        def started(minutes_ago: int) -> None:
+            state = sb.read(path)
+            state["started"] = (moment - timedelta(minutes=minutes_ago)).isoformat()
+            sb.write(path, state)
+
+        def retime(minutes_ago) -> None:
+            """Move the events minutes_ago(event) gives a number for, and keep the journey in time order."""
+            events = [json.loads(line) for line in journey.read_text(encoding="utf-8").splitlines()]
+            for event in events:
+                minutes = minutes_ago(event)
+                if minutes is not None:
+                    event["utc"] = (moment - timedelta(minutes=minutes)).isoformat()
+            events.sort(key=lambda event: datetime.fromisoformat(event["utc"]))
+            journey.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+        started(120)
+        self.assertIsNotNone(sb.hook(background_tasks=tasks), "no pause: 120 is over the 90 minutes")
+
+        sb.ok("pause", "--reason", "step aside")
+        sb.ok("resume", "camp", "--reason", "come back")
+        pause_minutes = {"campaign-pause": 110, "campaign-resume": 20}
+        retime(lambda event: pause_minutes.get(event["event"], 130))
+        self.assertIsNone(sb.hook(background_tasks=tasks), "120 - 90 paused = 30")
+
+        started(181)
+        out = sb.hook(background_tasks=tasks)
+        self.assertIsNotNone(out, "181 - 90 paused = 91")
+        self.assertIn("phase retry a1 prepare", out["reason"])
+
+        question = sb.ok("hitl", "open", "--cell", "a1", "--kind", "decision", "--question", "Choose a path")
+        sb.ok("hitl", "answer", question["id"], "--ref", "plan.md")
+        wait_minutes = {"hitl": 100, "hitl-answer": 70}
+        retime(lambda event: wait_minutes[event["event"]] if event.get("id") == question["id"] else None)
+        out = sb.hook(background_tasks=tasks)
+        self.assertIsNotNone(out, "the answered wait inside the pause is not taken off twice")
+        self.assertEqual(out["decision"], "block")
+
+    def test_hook_is_silent_while_paused_and_starts_fresh_after_resume(self):
+        sb = self.sb
+        sb.ok("open")
+        sb.ok("phase", "start", "a1", "prepare")
+        self.assertIn("additionalContext", sb.hook("s1")["hookSpecificOutput"])
+        self.assertEqual(sb.monitor()["session"], "s1")
+        sb.ok("pause", "--reason", "step aside")
+        before = sb.monitor()
+        self.assertIsNone(sb.hook("s1"))
+        self.assertIsNone(sb.hook("s2"))
+        self.assertEqual(sb.monitor(), before)
+        sb.ok("resume", "camp", "--reason", "come back")
+        after = sb.monitor()
+        self.assertEqual((after["session"], after["blocks"], after["total_blocks"]), (None, 0, before["total_blocks"]))
+        self.assertIsNotNone(sb.hook("s2"), "a new session can take the campaign over")
+        sb.assert_lint()
+
+    def test_status_names_the_paused_campaign(self):
+        sb = self.sb
+        sb.ok("open")
+        sb.ok("pause", "--reason", "step aside")
+        code, data = sb.pm("status")
+        self.assertEqual(code, 2)
+        self.assertIn("no active campaign", data["error"])
+        self.assertIn("paused: camp ", data["error"])
+        self.assertIn("resume <name> --reason", data["error"])
+
+    def test_event_refuses_the_campaign_level_events(self):
+        sb = self.sb
+        sb.ok("open")
+        for name in ("campaign-pause", "campaign-resume"):
+            self.assertIn("executor writes", sb.no("event", json.dumps({"event": name}), code=2)["error"])
+        self.assertEqual(sb.events("campaign-pause") + sb.events("campaign-resume"), [])
+
+    def test_pause_again_finishes_a_pause_that_stopped_half_way(self):
+        sb = self.sb
+        sb.ok("open")
+        old = self.read_only(sb.base, 0o555)                            # ACTIVE cannot be removed
+        sb.no("pause", "--reason", "step aside", code=2)
+        os.chmod(sb.base, old)
+        self.assertEqual((len(sb.events("campaign-pause")), self.active()), (1, "camp"))
+        out = sb.ok("pause", "--reason", "finish the pause")
+        self.assertIn("already paused", out["note"])
+        self.assertIsNone(self.active())
+        self.assertEqual(len(sb.events("campaign-pause")), 1)
+        sb.ok("resume", "camp", "--reason", "come back")
+        self.assertEqual((self.active(), len(sb.events("campaign-resume"))), ("camp", 1))
+
+    def test_pausing_again_does_not_write_a_second_event(self):
+        sb = self.sb
+        sb.ok("open")
+        sb.ok("pause", "--reason", "step aside")
+        self.make_active("camp")                                        # as if ACTIVE could not be removed
+        out = sb.ok("pause", "--reason", "finish the pause")
+        self.assertIn("already paused", out["note"])
+        self.assertEqual((len(sb.events("campaign-pause")), self.active()), (1, None))
+
+    def test_resume_keeps_active_when_only_its_event_failed(self):
+        sb = self.sb
+        sb.ok("open")
+        sb.ok("pause", "--reason", "step aside")
+        journey = sb.inst / "journey.jsonl"
+        old = self.read_only(journey, 0o444)                            # the event cannot be written
+        code, data = sb.pm("resume", "camp", "--reason", "come back")
+        self.assertEqual(code, 2)
+        self.assertIn("run the same resume again", data["error"])
+        self.assertEqual(self.active(), "camp")
+        self.assertEqual(sb.events("campaign-resume"), [])
+        os.chmod(journey, old)
+        sb.ok("resume", "camp", "--reason", "come back")
+        self.assertEqual(len(sb.events("campaign-resume")), 1)
+        sb.assert_lint()
+
+    def test_pause_and_resume_round_trip(self):
+        sb = self.sb
+        sb.ok("open")
+        sb.ok("phase", "start", "a1", "prepare")
+        self.assertNotIn("skills", sb.ok("pause", "--reason", "step aside"))
+        out = sb.ok("resume", "camp", "--reason", "come back")
+        self.assertLessEqual({"resumed", "paused_seconds", "next"}, set(out))
+        self.assertNotIn("skills", out)
+        sb.ok("phase", "close", "a1", "prepare")                        # the work goes on after the resume
+        sb.ok("pause", "--reason", "step aside again")
+        sb.ok("resume", "camp", "--reason", "come back again")
+        self.assertEqual([e["event"] for e in sb.events() if e["event"].startswith("campaign-")],
+                         ["campaign-open", "campaign-pause", "campaign-resume", "campaign-pause", "campaign-resume"])
+        self.assertEqual(self.active(), "camp")
+        sb.assert_lint()
+
+
+class PlacementTests(unittest.TestCase):
+    """A cell that requires an environment its group cannot have: refused up front, never retried."""
+
+    def placed(self, opened: bool = True) -> Sandbox:
+        sb = Sandbox(self, opened=False)
+        sb.edit_decl(lambda d: next(g for g in d["groups"] if g["group"] == "g-b").update(provides=["multi"]))
+        if opened:
+            sb.ok("open")
+        return sb
+
+    def test_open_refuses_a_requirement_no_earlier_group_provides(self):
+        sb = self.placed(opened=False)
+        sb.set_cell("a1", requires=["multi"])                           # g-a does not wait for g-b
+        data = sb.no("open")
+        self.assertEqual((data["refused"], data["cells"]), ("environment-unavailable", {"a1": ["multi"]}))
+        sb.set_cell("a1", requires=["multi"], needs=["b1"])             # now it waits for the group that provides
+        sb.ok("open")
+
+    def test_running_change_is_not_retried_but_handed_over(self):
+        sb = self.placed()
+        sb.ok("phase", "start", "a1", "prepare")
+        sb.ok("phase", "close", "a1", "prepare")
+        sb.ok("phase", "start", "a1", "change")
+        sb.set_cell("a1", requires=["multi"])                           # the hidden dependency surfaces mid-run
+        self.assertIn("requires multi", " ".join(sb.no("phase", "close", "a1", "change")["problems"]))
+        self.assertEqual(sb.no("phase", "retry", "a1", "change")["refused"], "conditions-unmet")
+        kinds = sb.kinds("a1")
+        self.assertEqual(kinds, ["misplaced"])                           # no phase-running, so no retry
+        cell = next(c for c in sb.ok("status")["cells"] if c["cell"] == "a1")
+        self.assertEqual(cell["missing_environments"], ["multi"])
+        for _ in range(8):
+            sb.hook()
+        hangs = [e["directive"] for e in sb.events("hang") if e["item"].startswith("misplaced")]
+        self.assertTrue(hangs)
+        self.assertEqual(set(hangs), {"bypass"})
+        sb.ok("hitl", "open", "--cell", "a1", "--kind", "placement", "--question", "where does it go?")
+        self.assertNotIn("misplaced", sb.kinds())
+
+    def test_add_and_move_check_the_destination(self):
+        sb = self.placed()
+        data = sb.no("cell", "add", sb.spec("a3", "g-a", requires=["multi"]))
+        self.assertEqual((data["refused"], data["missing"]), ("environment-unavailable", ["multi"]))
+        sb.ok("cell", "add", sb.spec("b2", "g-b", requires=["multi"]))
+        self.assertEqual(sb.cell("b2")["requires"], ["multi"])
+        sb.set_cell("a1", requires=["multi"])
+        sb.ok("cell", "move", "a1", "g-b", "--reason", "multi exists only from g-b")
+        self.assertEqual(sb.no("cell", "move", "b2", "g-a", "--reason", "back")["refused"],
+                         "environment-unavailable")
+        sb.assert_lint()
+
+
+class LintTests(unittest.TestCase):
+    """Campaign lint."""
+
+    def test_lint_skips_delegated_scratch_trees(self):
+        sb = Sandbox(self)
+        scratch = sb.inst / "cells" / "a1" / "delegate" / "1" / "tmp" / "cache" / "note.md"
+        scratch.parent.mkdir(parents=True)
+        scratch.write_text("<<FILL>>\n", encoding="utf-8")
+        sb.assert_lint()                                                # the delegated scratch tree is skipped
+        (sb.inst / "cells" / "a1" / "note.md").write_text("<<FILL>>\n", encoding="utf-8")
+        report = sb.assert_lint(code=1)                                 # the same text in the cell folder is caught
+        self.assertEqual([(f["rule"], f["path"]) for f in report["findings"]],
+                         [("placeholder-left", "cells/a1/note.md")])
 
 
 if __name__ == "__main__":

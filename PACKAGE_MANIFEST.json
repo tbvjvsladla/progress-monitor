@@ -1,7 +1,7 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
@@ -27,17 +27,17 @@
     },
     {
       "path": "README.md",
-      "bytes": 16907,
+      "bytes": 17605,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 10630,
+      "bytes": 12277,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 28449,
+      "bytes": 32253,
       "mode": "0644"
     },
     {
@@ -157,17 +157,17 @@
     },
     {
       "path": "references/hooks.md",
-      "bytes": 4003,
+      "bytes": 4128,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 10208,
+      "bytes": 10789,
       "mode": "0644"
     },
     {
       "path": "scripts/check_campaign.py",
-      "bytes": 46412,
+      "bytes": 47039,
       "mode": "0755"
     },
     {
@@ -177,7 +177,7 @@
     },
     {
       "path": "scripts/pm.py",
-      "bytes": 92670,
+      "bytes": 108075,
       "mode": "0755"
     },
     {
@@ -197,7 +197,7 @@
     },
     {
       "path": "tests/test_pm.py",
-      "bytes": 54948,
+      "bytes": 75459,
       "mode": "0644"
     }
   ]

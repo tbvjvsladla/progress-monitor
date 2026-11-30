@@ -338,23 +338,33 @@ def json_values(node: object):
 def check_placeholders(target: Path, add) -> None:
     if (target / "cells" / SKELETON_CELL).exists():
         add("placeholder-left", f"cells/{SKELETON_CELL}", "skeleton cell folder remains")
-    for path in sorted(p for p in target.rglob("*") if p.is_file()):
-        rel = path.relative_to(target).as_posix()
-        if rel.startswith("logs/"):
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        if PLACEHOLDER not in text:
-            continue
-        if path.suffix == ".json":
+    for current, directories, files in os.walk(target):
+        directory = Path(current)
+        relative = directory.relative_to(target)
+        parts = relative.parts
+        if not parts and "logs" in directories:
+            directories.remove("logs")
+        if len(parts) == 4 and parts[0] == "cells" and parts[2] == "delegate" and "tmp" in directories:
+            directories.remove("tmp")
+        directories.sort()
+        for name in sorted(files):
+            rel = (relative / name).as_posix()
+            path = directory / name
+            if not path.is_file():
+                continue
             try:
-                if not any(PLACEHOLDER in value for value in json_values(json.loads(text))):
-                    continue
-            except json.JSONDecodeError:
-                pass
-        add("placeholder-left", rel, "placeholder remains")
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            if PLACEHOLDER not in text:
+                continue
+            if path.suffix == ".json":
+                try:
+                    if not any(PLACEHOLDER in value for value in json_values(json.loads(text))):
+                        continue
+                except json.JSONDecodeError:
+                    pass
+            add("placeholder-left", rel, "placeholder remains")
 
 
 def read_events(path: Path) -> list[dict]:
@@ -550,8 +560,6 @@ def check(target: Path, root: Path, template: bool) -> list[dict]:
         check_gates(target, decl, add)
     return findings
 
-
-# --- negative control ---------------------------------------------------------
 
 def write_json(path: Path, data: object) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -796,6 +804,9 @@ def negative_control(template_dir: Path) -> tuple[dict, list[str]]:
         clean_root = base / "clean"
         clean_root.mkdir()
         clean = build_valid_instance(template_dir, clean_root)
+        scratch = clean / "cells" / "beta" / "delegate" / "1" / "tmp" / "cache" / "foreign.md"
+        scratch.parent.mkdir(parents=True)
+        scratch.write_text(json.dumps({"observed": PLACEHOLDER}) + "\n", encoding="utf-8")
         found = check(clean, clean_root, template=False)
         if found:
             problems.append(f"the valid instance does not pass: {found}")

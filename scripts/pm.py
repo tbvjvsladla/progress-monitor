@@ -89,8 +89,10 @@ RESERVED_EVENTS = {
     "campaign-open", "phase-start", "phase-retry", "phase-close", "check", "gate", "final",
     "gate-reopen", "cell-add", "cell-cancel", "regroup", "cell-reopen", "cell-stop", "cell-resume",
     "cell-close", "review", "review-accept", "hitl", "hitl-answer", "invalidate", "explore-open", "hang",
-    "monitor-release", "brief",
+    "monitor-release", "brief", "campaign-pause", "campaign-resume",
 }
+# The events that move a whole campaign; the last one says whether it is open or paused.
+CAMPAIGN_EVENTS = ("campaign-open", "campaign-pause", "campaign-resume")
 GROUP_CANCELLED, GROUP_STOPPED, GROUP_WAITING = "취소", "멈춤", "기다림"
 GROUP_PASSED, GROUP_FAILED, GROUP_ACTIVE = "통과", "실패", "진행"
 
@@ -202,13 +204,59 @@ def execute(cmd: str, cwd: Path, timeout: float, log_path: Path) -> dict:
 
 # --- campaign state -------------------------------------------------------------
 
+def pm_prefix(base: Path) -> str:
+    """The command prefix to print in guidance, with --campaigns when it is not the default."""
+    if base == (REPO / "campaigns").resolve():
+        return PM
+    try:
+        shown = base.relative_to(REPO.resolve()).as_posix()
+    except ValueError:
+        shown = str(base)
+    return f"{PM} --campaigns {shown}"
+
+
+def read_events(path: Path) -> list[dict]:
+    """The journey's events in order; lines that are not JSON objects are skipped."""
+    found = []
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                found.append(event)
+    return found
+
+
+def campaign_state(events: list[dict]) -> str | None:
+    """"open" or "paused" by the last campaign-level event, or None before the campaign is opened."""
+    state = None
+    for event in events:
+        name = event.get("event")
+        if name in CAMPAIGN_EVENTS:
+            state = "paused" if name == "campaign-pause" else "open"
+    return state
+
+
+def paused_instances(base: Path) -> list[str]:
+    """Instances in this campaigns folder whose last campaign-level event is a pause."""
+    if not base.is_dir():
+        return []
+    return [d.name for d in sorted(base.iterdir())
+            if d.is_dir() and NAME.match(d.name) and campaign_state(read_events(d / "journey.jsonl")) == "paused"]
+
+
 class Campaign:
     def __init__(self, base: Path, executor: str):
         self.base = base
         self.executor = executor
         active = base / "ACTIVE"
         if not active.is_file():
-            raise Usage(f"{active}: no active campaign")
+            paused = paused_instances(base)
+            hint = (f"; paused: {', '.join(paused)} (resume one: {pm_prefix(base)} resume <name> --reason <why>)"
+                    if paused else "")
+            raise Usage(f"{active}: no active campaign{hint}")
         name = active.read_text(encoding="utf-8").strip()
         if not name or not NAME.match(name):
             raise Usage(f"{active}: not an instance name")
@@ -237,14 +285,7 @@ class Campaign:
 
     @property
     def pm(self) -> str:
-        """The command prefix to print in guidance, with --campaigns when it is not the default."""
-        if self.base == (REPO / "campaigns").resolve():
-            return PM
-        try:
-            shown = self.base.relative_to(REPO.resolve()).as_posix()
-        except ValueError:
-            shown = str(self.base)
-        return f"{PM} --campaigns {shown}"
+        return pm_prefix(self.base)
 
     def save_decl(self) -> None:
         write_json(self.dir / "campaign.json", self.decl)
@@ -315,17 +356,7 @@ class Campaign:
     # -- journey
     def events(self) -> list[dict]:
         if self._events is None:
-            found = []
-            path = self.dir / "journey.jsonl"
-            if path.is_file():
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(event, dict):
-                        found.append(event)
-            self._events = found
+            self._events = read_events(self.dir / "journey.jsonl")
         return self._events
 
     def emit(self, name: str, **fields) -> dict:
@@ -691,7 +722,7 @@ def running_elsewhere(gate: dict) -> bool:
         and alive(gate.get("pid"))
 
 
-# --- commands: open, phases -----------------------------------------------------
+# --- commands: open, pause, resume, phases --------------------------------------
 
 def cmd_open(camp: Campaign, args) -> dict:
     with camp.lock():
@@ -708,6 +739,15 @@ def cmd_open(camp: Campaign, args) -> dict:
             for name in group["checks"]:
                 if name not in ids:
                     raise Usage(f"group {group['group']!r} names unknown check {name!r}")
+            if not all(isinstance(v, str) and v for v in group.get("provides") or []):
+                raise Usage(f"group {group['group']!r}: provides must be a list of names")
+        for cell in camp.cells():
+            if not all(isinstance(v, str) and v for v in cell.get("requires") or []):
+                raise Usage(f"cell {cell['cell']!r}: requires must be a list of names")
+        wrong = misplaced_cells(camp.decl)
+        if wrong:
+            raise Refused("environment-unavailable", cells=wrong,
+                          hint="each requirement belongs in the first group that provides it")
         briefing = {"on_phase": True, "every_hours": None, **(camp.decl.get("briefing") or {})}
         source = "default"
         if args.briefing_on_phase is not None:
@@ -726,23 +766,188 @@ def cmd_open(camp: Campaign, args) -> dict:
         return {"ok": True, "campaign": camp.decl.get("id"), "briefing": briefing, "briefing_source": source}
 
 
-def start_problems(camp: Campaign, cell: dict, phase: str) -> list[str]:
-    if cell["state"] != "open":
-        return [f"cell is {cell['state']}"]
-    index = camp.phases.index(phase)
-    problems = [f"{earlier} is not done" for earlier in camp.phases[:index]
-                if camp.phase(cell["cell"], earlier)["state"] != "done"]
-    if phase == camp.phases[-1]:
-        for need in cell.get("needs") or []:
-            other = camp.cell(need)
-            if other["state"] == "cancelled":
+def cmd_pause(camp: Campaign, args) -> dict:
+    """Step the campaign aside without closing it: write campaign-pause, then clear ACTIVE."""
+    if not args.reason.strip():
+        raise Usage("pause needs a --reason")
+    with camp.lock():
+        state = campaign_state(camp.events())
+        if state is None:
+            raise Refused("not-open")
+        groups = [g["group"] for g in camp.decl["groups"]] + [FINAL]
+        running = [name for name in groups if running_elsewhere(camp.gate(name))]
+        if running:
+            raise Refused("gate-running", groups=running, hint="pause after the run ends")
+        name = camp.dir.name
+        result = {"ok": True, "paused": name, "resume": f"{camp.pm} resume {name} --reason <why>"}
+        if state == "open":
+            camp.emit("campaign-pause", reason=args.reason)
+        else:                               # a pause that stopped after its event only needs ACTIVE cleared
+            result["note"] = "the campaign was already paused; only ACTIVE was cleared"
+        (camp.base / "ACTIVE").unlink(missing_ok=True)
+        return result
+
+
+def cmd_resume(base: Path, executor: str, args) -> dict:
+    """Make a paused campaign active again: write ACTIVE, then campaign-resume, then reset the stall counters."""
+    name = args.instance
+    if not NAME.match(name):
+        raise Usage(f"not an instance name: {name!r}")
+    if not args.reason.strip():
+        raise Usage("resume needs a --reason")
+    if not (base / name / "campaign.json").is_file():
+        raise Usage(f"{base / name}: not a campaign instance")
+    active = base / "ACTIVE"
+    current = active.read_text(encoding="utf-8").strip() if active.is_file() else ""
+    if current and current != name:
+        raise Refused("another-campaign-active", campaign=current,
+                      hint=f"pause it first: {pm_prefix(base)} pause --reason <why>")
+    wrote, reached = not current, False
+    if wrote:
+        active.write_text(name + "\n", encoding="utf-8")
+    try:
+        camp = Campaign(base, executor)
+        with camp.lock():
+            events = camp.events()
+            state = campaign_state(events)
+            if state != "paused":
+                raise Refused("not-paused", state=state)
+            paused_at = parse_time(next(e for e in reversed(events) if e.get("event") == "campaign-pause").get("utc"))
+            seconds = round((now() - paused_at).total_seconds(), 3) if paused_at else None
+            reached = True                  # from here on ACTIVE stays: the resume goes on from its event
+            try:
+                camp.emit("campaign-resume", reason=args.reason, paused_seconds=seconds)
+            except OSError as exc:
+                raise Usage(f"resume stopped before writing its event ({type(exc).__name__}: {exc}); "
+                            f"run the same resume again to write its event") from exc
+            reset_monitor(camp)
+    finally:
+        if wrote and not reached:           # nothing else changed; leave ACTIVE as it was
+            active.unlink(missing_ok=True)
+    return {"ok": True, "resumed": name, "paused_seconds": seconds, "next": f"{camp.pm} status"}
+
+
+def declared_cell(decl: dict, name: str) -> dict:
+    """The cell's entry in the declaration; a name the declaration lacks is an error."""
+    for entry in decl["cells"]:
+        if entry.get("cell") == name:
+            return entry
+    raise ValueError(f"unknown cell {name!r}")
+
+
+def group_environments(decl: dict, groups: list[str]) -> list[str]:
+    """What cells of these groups can count on, sorted: the provides of each group and of every group it waits
+    for through the needs of its live members. Names the declaration lacks are passed over."""
+    seen: set[str] = set()
+    found: set[str] = set()
+    todo = list(groups)
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        group = next((g for g in decl["groups"] if g.get("group") == name), None)
+        if group is None:
+            continue
+        seen.add(name)
+        found.update(group.get("provides") or [])
+        for member in decl["cells"]:
+            if member.get("group") == name and member.get("state", "open") != "cancelled":
+                todo += [declared_cell(decl, need).get("group") for need in member.get("needs") or []]
+    return sorted(found)
+
+
+def missing_environments(decl: dict, group: str, needs: list[str], requires: list[str]) -> list[str]:
+    """The required environments that neither the group nor anything it waits for provides: a hidden cycle."""
+    if not requires:
+        return []
+    have = group_environments(decl, [group] + [declared_cell(decl, need).get("group") for need in needs])
+    return [env for env in requires if env not in have]
+
+
+def misplaced(decl: dict, cell: dict) -> list[str]:
+    """What the declared cell requires and its place cannot have."""
+    return missing_environments(decl, cell.get("group"), cell.get("needs") or [], cell.get("requires") or [])
+
+
+def misplaced_cells(decl: dict) -> dict[str, list[str]]:
+    """Every declared cell, in declaration order, that requires what its place cannot have, with what is missing."""
+    wrong = {}
+    for entry in decl["cells"]:
+        missing = misplaced(decl, entry)
+        if missing:
+            wrong[entry.get("cell")] = missing
+    return wrong
+
+
+def held_groups(decl: dict, gates: dict[str, str]) -> dict[str, list[str]]:
+    """The groups a person's decision holds, in declaration order. "gates" lists the groups whose gate is held
+    (a live member is stopped or waiting, or the gate waits); "members" lists those whose members are held as
+    well (a live member is stopped, or the gate waits). gates maps a group to its gate state (pending when absent)."""
+    held: dict[str, list[str]] = {"gates": [], "members": []}
+    for group in decl["groups"]:
+        name = group.get("group")
+        states = [c.get("state", "open") for c in decl["cells"]
+                  if c.get("group") == name and c.get("state", "open") != "cancelled"]
+        if not states:
+            continue
+        if "stopped" in states or gates.get(name, "pending") == "waiting":
+            held["gates"].append(name)
+            held["members"].append(name)
+        elif "waiting" in states:
+            held["gates"].append(name)
+    return held
+
+
+def phase_blockers(decl: dict, phases: dict[str, dict[str, str]], gates: dict[str, str], cell: str,
+                   phase: str) -> list[str]:
+    """Why the cell's phase cannot start, go on or close. phases maps a cell to {phase: state} and gates maps a
+    group to its gate state (pending when absent); they need only hold what the answer looks at."""
+    entry = declared_cell(decl, cell)
+    state = entry.get("state", "open")
+    if state != "open":
+        return [f"cell is {state}"]
+    order = decl["phases"]
+    own = phases.get(cell, {})
+    problems = [f"{earlier} is not done" for earlier in order[:order.index(phase)] if own.get(earlier) != "done"]
+    if phase == order[-1]:
+        group = entry.get("group")
+        for need in entry.get("needs") or []:
+            other = declared_cell(decl, need)
+            if other.get("state", "open") == "cancelled":
                 continue
-            if other["group"] == cell["group"]:
-                if camp.phase(need, phase)["state"] != "done":
+            if other.get("group") == group:
+                if phases.get(need, {}).get(phase) != "done":
                     problems.append(f"needs {need}: its {phase} is not done")
-            elif camp.gate(other["group"])["state"] != "passed":
-                problems.append(f"needs {need}: gate {other['group']} is not passed")
+            elif gates.get(other.get("group"), "pending") != "passed":
+                problems.append(f"needs {need}: gate {other.get('group')} is not passed")
+        for env in misplaced(decl, entry):
+            problems.append(f"requires {env}: no group up to {group} provides it")
     return problems
+
+
+def phase_problems(camp: Campaign, cell: dict, phase: str) -> list[str]:
+    """phase_blockers over the phase files and gate records it looks at, read in its order and no others."""
+    name = cell["cell"]
+    phases: dict[str, dict[str, str]] = {name: {}}
+    gates: dict[str, str] = {}
+    if cell["state"] == "open":
+        phases[name] = {p: camp.phase(name, p)["state"] for p in camp.phases[:camp.phases.index(phase)]}
+        if phase == camp.phases[-1]:
+            for need in cell.get("needs") or []:
+                other = camp.cell(need)
+                if other["state"] == "cancelled":
+                    continue
+                if other["group"] == cell["group"]:
+                    phases.setdefault(need, {})[phase] = camp.phase(need, phase)["state"]
+                else:
+                    gates[other["group"]] = camp.gate(other["group"])["state"]
+    return phase_blockers(camp.decl, phases, gates, name, phase)
+
+
+def placement_refusal(cell: str, group: str, missing: list[str]) -> Refused:
+    return Refused("environment-unavailable", cell=cell, group=group, missing=missing,
+                   hint="move the requirement to the first group that provides it, or hand the placement "
+                        "to a person (hitl open --kind placement); a retry cannot make it appear")
 
 
 def cmd_phase_start(camp: Campaign, args) -> dict:
@@ -751,7 +956,7 @@ def cmd_phase_start(camp: Campaign, args) -> dict:
         data = camp.phase(args.cell, args.phase)
         if data["state"] != "pending":
             raise Refused("phase-not-pending", state=data["state"])
-        problems = start_problems(camp, cell, args.phase)
+        problems = phase_problems(camp, cell, args.phase)
         if problems:
             raise Refused("conditions-unmet", problems=problems)
         data.update(state="running", started=stamp(), ended=None)
@@ -766,6 +971,9 @@ def cmd_phase_retry(camp: Campaign, args) -> dict:
         data = camp.phase(args.cell, args.phase)
         if cell["state"] != "open" or data["state"] != "running":
             raise Refused("phase-not-running", cell_state=cell["state"], state=data["state"])
+        problems = phase_problems(camp, cell, args.phase)
+        if problems:
+            raise Refused("conditions-unmet", problems=problems)
         if data["retries"] >= camp.budget("stall_retries"):
             raise Refused("stall-retries-spent", retries=data["retries"])
         data.update(attempt=data["attempt"] + 1, retries=data["retries"] + 1, started=stamp(), ended=None)
@@ -783,6 +991,9 @@ def cmd_phase_close(camp: Campaign, args) -> dict:
         if data["state"] not in ("running", "failed"):
             raise Refused("phase-not-running", state=data["state"],
                           hint="phase start first" if data["state"] == "pending" else None)
+        problems = phase_problems(camp, cell, args.phase)
+        if problems:
+            raise Refused("conditions-unmet", problems=problems)
         proof = data["proof"]
         if not str(proof.get("check") or "").strip() or not str(proof.get("expect") or "").strip():
             raise Usage("proof.check and proof.expect must be filled")
@@ -1119,6 +1330,12 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
         needs = spec.get("needs") or []
         for other in ([parent] if parent else []) + list(needs):
             camp.cell(other)
+        requires = spec.get("requires") or []
+        if not isinstance(requires, list) or not all(isinstance(v, str) and v for v in requires):
+            raise Usage("spec.requires must be a list of names")
+        missing = missing_environments(camp.decl, group, list(needs), requires)
+        if missing:
+            raise placement_refusal(name, group, missing)
         autos = sum(1 for c in camp.cells() if c["origin"] == "auto")
         if autos >= camp.budget("auto_cells") + camp.allows("auto-cell-cap"):
             ident = camp.open_hitl("auto-cell-cap", "스스로 만드는 cell이 상한에 닿았다. 하나 더 허용하는가?")
@@ -1142,6 +1359,8 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
                 "by": None})
         entry = {"cell": name, "goal": goal, "group": group, "needs": list(needs), "review": review,
                  "origin": "auto", "parent": parent, "state": "open"}
+        if requires:
+            entry["requires"] = list(requires)
         if base:
             entry["review_base"] = base
         camp.decl["cells"].append(entry)
@@ -1176,6 +1395,9 @@ def cmd_cell_move(camp: Campaign, args) -> dict:
         source = cell["group"]
         if source == args.group:
             raise Refused("same-group")
+        missing = missing_environments(camp.decl, args.group, cell.get("needs") or [], cell.get("requires") or [])
+        if missing:
+            raise placement_refusal(args.cell, args.group, missing)
         created = ensure_group(camp, args.group, args.checks.split(",") if args.checks else None)
         cell["group"] = args.group
         camp.save_decl()
@@ -1437,8 +1659,8 @@ def actionable(camp: Campaign) -> list[dict]:
     """What the main agent can do without a person, in the order the skill gives."""
     items: list[dict] = []
     pm = camp.pm
-    held = {g["group"]: camp.group_state(g["group"]) in (GROUP_STOPPED, GROUP_WAITING) for g in camp.decl["groups"]}
-    cells = [c for c in camp.cells() if c["state"] == "open" and not held.get(c["group"], False)]
+    held = held_groups(camp.decl, {g["group"]: camp.gate(g["group"])["state"] for g in camp.decl["groups"]})
+    cells = [c for c in camp.cells() if c["state"] == "open" and c["group"] not in held["members"]]
     phases = {c["cell"]: {p: camp.phase(c["cell"], p) for p in camp.phases} for c in cells}
 
     def add(order: int, kind: str, text: str, command: str, **where) -> None:
@@ -1446,15 +1668,23 @@ def actionable(camp: Campaign) -> list[dict]:
                       "key": item_key(kind, where.get("cell", ""), where.get("phase", ""), where.get("group", ""))})
 
     for cell in cells:
+        missing = misplaced(camp.decl, cell)
+        if missing:
+            add(0, "misplaced", f"cell {cell['cell']}는 묶음 {cell['group']}까지 없는 환경({', '.join(missing)})을 "
+                                f"요구한다. 다시 시도하지 말고 그 환경이 생기는 묶음으로 옮기거나 사람에게 넘긴다",
+                f"{pm} cell move {cell['cell']} <묶음> --reason <이유> 또는 "
+                f"{pm} hitl open --cell {cell['cell']} --kind placement --question <물음>",
+                cell=cell["cell"], missing=missing)
+    for cell in cells:
         for phase in camp.phases:
-            if phases[cell["cell"]][phase]["state"] == "running":
+            if phases[cell["cell"]][phase]["state"] == "running" and not phase_problems(camp, cell, phase):
                 add(1, "phase-running", f"실행 중인 단계 {cell['cell']}/{phase}를 끝낸다",
                     f"{pm} phase close {cell['cell']} {phase}", cell=cell["cell"], phase=phase,
                     started=phases[cell["cell"]][phase].get("started"),
                     retries=phases[cell["cell"]][phase].get("retries", 0))
     for group in camp.decl["groups"]:
         name = group["group"]
-        if not held[name] and camp.gate(name)["state"] == "pending" and not gate_blockers(camp, name):
+        if name not in held["gates"] and camp.gate(name)["state"] == "pending" and not gate_blockers(camp, name):
             add(2, "gate-run", f"묶음 {name}의 gate를 돌린다", f"{pm} gate run {name}", group=name)
     for cell in cells:
         if cell["review"] != "none" and camp.gate(cell["group"])["state"] == "passed":
@@ -1472,18 +1702,18 @@ def actionable(camp: Campaign) -> list[dict]:
                     f"{pm} review record {name} <review.json>", cell=name, group=cell["group"])
     for group in camp.decl["groups"]:
         name = group["group"]
-        if not held[name] and camp.gate(name)["state"] == "failed" and camp.members(name):
+        if name not in held["gates"] and camp.gate(name)["state"] == "failed" and camp.members(name):
             add(4, "gate-failed", f"실패한 gate {name}의 원인을 가르고 지목한 cell을 다시 연다",
                 f"{pm} cell reopen <cell> --reason <원인>", group=name)
     for cell in cells:
         for phase in camp.phases:
-            if phases[cell["cell"]][phase]["state"] == "failed":
+            if phases[cell["cell"]][phase]["state"] == "failed" and not phase_problems(camp, cell, phase):
                 add(5, "phase-failed", f"실패한 단계 {cell['cell']}/{phase}를 고쳐 다시 닫는다",
                     f"{pm} phase close {cell['cell']} {phase}", cell=cell["cell"], phase=phase)
     for cell in cells:
         for phase in camp.phases:
             if phases[cell["cell"]][phase]["state"] == "pending":
-                if not start_problems(camp, cell, phase):
+                if not phase_problems(camp, cell, phase):
                     add(6, "phase-start", f"단계 {cell['cell']}/{phase}를 시작한다",
                         f"{pm} phase start {cell['cell']} {phase}", cell=cell["cell"], phase=phase)
                 break
@@ -1520,8 +1750,18 @@ def build_status(camp: Campaign) -> dict:
         for phase in camp.phases:
             data = camp.phase(cell["cell"], phase)
             phases[phase] = {"state": data["state"], "attempt": data["attempt"]}
-        cells.append({"cell": cell["cell"], "group": cell["group"], "state": cell["state"],
-                      "review": cell["review"], "origin": cell["origin"], "phases": phases})
+            if cell["state"] == "open" and data["state"] in ("running", "failed"):
+                problems = phase_problems(camp, cell, phase)
+                if problems:
+                    phases[phase]["blocked_by"] = problems
+        entry = {"cell": cell["cell"], "group": cell["group"], "state": cell["state"],
+                 "review": cell["review"], "origin": cell["origin"], "phases": phases}
+        if cell.get("requires"):
+            entry["requires"] = cell["requires"]
+            missing = misplaced(camp.decl, cell)
+            if missing:
+                entry["missing_environments"] = missing
+        cells.append(entry)
     groups, stale_all = [], []
     for group in camp.decl["groups"]:
         name = group["group"]
@@ -1601,13 +1841,18 @@ def cmd_brief(camp: Campaign, args) -> dict:
             "write_to": str(camp.dir / "briefing.md")}
 
 
+def reset_monitor(camp: Campaign) -> None:
+    """Clear the stall counters and the session; keep only the running total of blocks."""
+    try:
+        total = camp.monitor()["total_blocks"]
+    except Usage:
+        total = 0
+    camp.save_monitor({**json.loads(json.dumps(DEFAULT_MONITOR)), "total_blocks": total})
+
+
 def cmd_monitor_reset(camp: Campaign, args) -> dict:
     with camp.lock():
-        try:
-            total = camp.monitor()["total_blocks"]
-        except Usage:
-            total = 0
-        camp.save_monitor({**json.loads(json.dumps(DEFAULT_MONITOR)), "total_blocks": total})
+        reset_monitor(camp)
         return {"ok": True, "monitor": "reset"}
 
 
@@ -1627,6 +1872,9 @@ def state_digest(camp: Campaign) -> str:
 
 def directive(pm: str, item: dict, count: int, retries: int) -> tuple[str, str]:
     kind = item["kind"]
+    if kind == "misplaced":                       # a retry cannot provide a missing environment
+        return "bypass", (f"다시 시도하지 않고 사람에게 넘긴다: {pm} hitl open --cell {item['cell']} "
+                          f"--kind placement --question <물음>")
     spent = kind == "phase-running" and item.get("retries", 0) >= retries   # phase retry would be refused
     if count <= retries and not spent:
         if kind == "phase-running":
@@ -1638,6 +1886,67 @@ def directive(pm: str, item: dict, count: int, retries: int) -> tuple[str, str]:
         return "bypass", (f"사람에게 넘기고 다음 일로 넘어간다: {pm} hitl open --group {item['group']} "
                           f"--kind hang --question <물음>")
     return "bypass", f"사람에게 넘긴다: {pm} hitl open --final --kind hang --question <물음>"
+
+
+def pause_spans(events: list[dict], moment: str) -> list[list[str]]:
+    """Each pause of the campaign as [its campaign-pause time, the next campaign-resume time, or moment]."""
+    spans, start = [], None
+    for event in events:
+        name, utc = event.get("event"), event.get("utc")
+        if name == "campaign-pause":
+            start = utc if parse_time(utc) is not None else None
+        elif name == "campaign-resume" and start is not None:
+            if parse_time(utc) is not None:
+                spans.append([start, utc])
+            start = None
+    if start is not None:
+        spans.append([start, moment])
+    return spans
+
+
+def answered_waits(hitls: list[dict], cell: str) -> list[list[str]]:
+    """[asked, answered] for each answered human wait of the cell whose two times can be read."""
+    spans = []
+    for wait in hitls:
+        answer = wait.get("answer")
+        if wait.get("cell") != cell or not isinstance(answer, dict):
+            continue
+        asked, answered = wait.get("utc"), answer.get("utc")
+        if parse_time(asked) is not None and parse_time(answered) is not None:
+            spans.append([asked, answered])
+    return spans
+
+
+def covered_seconds(spans: list[list[str]], start: str, end: str) -> float:
+    """The seconds inside [start, end] that any span covers, counting overlaps once."""
+    first, last = parse_time(start), parse_time(end)
+    if first is None or last is None:
+        return 0.0
+    clipped = []
+    for low_text, high_text in spans:
+        low, high = parse_time(low_text), parse_time(high_text)
+        if low is not None and high is not None and min(high, last) > max(low, first):
+            clipped.append((max(low, first), min(high, last)))
+    total, reach = timedelta(), None
+    for low, high in sorted(clipped):
+        if reach is None or low >= reach:
+            total += high - low
+            reach = high
+        elif high > reach:
+            total += high - reach
+            reach = high
+    return total.total_seconds()
+
+
+def phase_overdue(started: str | None, moment: str, budget_seconds: float, spans: list[list[str]]) -> bool:
+    """Past the phase budget once the time the spans cover (answered waits, pauses) is taken off."""
+    begun, current = parse_time(started), parse_time(moment)
+    if begun is None or current is None:
+        return False
+    elapsed = (current - begun).total_seconds()
+    if elapsed <= budget_seconds:
+        return False
+    return elapsed - covered_seconds(spans, started, moment) > budget_seconds
 
 
 def hook_decision(camp: Campaign, payload: dict) -> dict | None:
@@ -1652,9 +1961,12 @@ def hook_decision(camp: Campaign, payload: dict) -> dict | None:
     items = actionable(camp)
     if not items:
         return None                                                    # rule 3
-    budget = timedelta(minutes=camp.budget("phase_minutes"))
-    overdue = next((i for i in items if i["kind"] == "phase-running" and parse_time(i.get("started"))
-                    and now() - parse_time(i["started"]) > budget), None)
+    budget = camp.budget("phase_minutes") * 60.0
+    moment = stamp()
+    pauses = pause_spans(camp.events(), moment)
+    hitls = camp.hitls()
+    overdue = next((item for item in items if item["kind"] == "phase-running" and phase_overdue(
+        item.get("started"), moment, budget, pauses + answered_waits(hitls, item["cell"]))), None)
     if payload.get("background_tasks") and overdue is None:
         return None                                                    # rule 4
     digest = state_digest(camp)
@@ -1820,6 +2132,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     leaf(top, "open", cmd_open, arg("--briefing-on-phase", choices=("true", "false"), default=None),
          arg("--briefing-every-hours", type=float, default=None))
+    leaf(top, "pause", cmd_pause, arg("--reason", required=True))
+    leaf(top, "resume", None, arg("instance"), arg("--reason", required=True))
     leaf(top, "status", cmd_status)
     leaf(top, "metrics", cmd_metrics)
     leaf(top, "brief", cmd_brief, arg("--done", default=None))
@@ -1888,7 +2202,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({k: v for k, v in result.items() if v is not None}, ensure_ascii=False, indent=2))
         return code
     try:
-        result = args.handler(Campaign(base, executor), args)
+        # resume runs while ACTIVE is empty, so it builds its campaign itself
+        result = cmd_resume(base, executor, args) if args.command == "resume" else \
+            args.handler(Campaign(base, executor), args)
         code = 0
     except Refused as exc:
         result, code = exc.payload, 1
