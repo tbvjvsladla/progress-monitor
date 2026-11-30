@@ -1,22 +1,26 @@
-//! The commands that change an instance: open, phases, gates, the final run,
-//! explorations, cells, reviews, hand-overs and free events.
+//! The commands that change an instance: open, pause, resume, phases, gates, the
+//! final run, explorations, cells, reviews, hand-overs and free events.
 
 use std::fs;
+use std::path::Path;
 
 use serde_json::Value;
 
-use crate::campaign::Campaign;
+use crate::campaign::{pm_prefix, Campaign, EmitError};
 use crate::checks::{
-    check_id, covered_inputs, decide, force_cap, gate_blockers, gate_state_of, member_attempts,
-    reopen_gate, reset_final, run_check, run_checks, running_elsewhere, skip_check, Action,
+    covered_inputs, decide, force_cap, gate_blockers, gate_state_of, member_attempts, reopen_gate,
+    reset_final, run_check, run_checks, running_elsewhere, skip_check, Action,
 };
 use crate::cli::Args;
-use crate::error::{PmError, Res};
-use crate::jsonio::{read_json, write_json};
+use crate::error::{os_error_name, PmError, Res};
+use crate::flow::{misplaced, misplaced_cells, missing_environments, phase_blockers};
+use crate::jsonio::{os_text, read_json, write_json};
+use crate::paths::Paths;
+use crate::pause::{campaign_state, json_list};
 use crate::proc::execute;
 use crate::py::{
-    as_list, as_obj, eq_str, is_int, is_plain_name, list_or_empty, need, obj, plus_one, py_eq,
-    py_repr, py_str, repr_str, strip, truthy, Num, Obj,
+    as_list, as_obj, as_obj_mut, eq_str, is_int, is_plain_name, list_or_empty, need, obj, plus_one,
+    py_eq, py_repr, py_str, repr_str, strip, truthy, Num, Obj,
 };
 use crate::time::{now, parse_time, seconds_between, stamp, stamp_now};
 use crate::{FINAL, RESERVED_EVENTS, SCHEMA, SECTIONS, TOOL};
@@ -52,8 +56,6 @@ fn state_of(map: &Obj) -> Res<Value> {
 fn is_state(map: &Obj, state: &str) -> Res<bool> {
     Ok(eq_str(Some(need(map, "state")?), state))
 }
-
-// --- open, phases -----------------------------------------------------------------
 
 pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
     let _guard = camp.lock(None)?;
@@ -95,6 +97,37 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
                 )));
             }
         }
+        if !names_only(group.get("provides"))? {
+            return Err(PmError::usage(format!(
+                "group {}: provides must be a list of names",
+                py_repr(need(group, "group")?)
+            )));
+        }
+    }
+    for cell in camp.cells()? {
+        if !names_only(cell.get("requires"))? {
+            return Err(PmError::usage(format!(
+                "cell {}: requires must be a list of names",
+                py_repr(need(&cell, "cell")?)
+            )));
+        }
+    }
+    let wrong = misplaced_cells(&Value::Object(camp.decl.clone()))?;
+    if !wrong.is_empty() {
+        let cells = wrong
+            .into_iter()
+            .map(|(name, missing)| (py_str(&name), Value::Array(missing)))
+            .collect();
+        return Err(PmError::refused(
+            "environment-unavailable",
+            vec![
+                ("cells", Value::Object(cells)),
+                (
+                    "hint",
+                    v("each requirement belongs in the first group that provides it"),
+                ),
+            ],
+        ));
     }
     let mut briefing = obj([
         ("on_phase", Value::Bool(true)),
@@ -166,6 +199,182 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
     ]))
 }
 
+/// Step the campaign aside without closing it: write campaign-pause, then clear ACTIVE.
+pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
+    let why = args.opt("--reason").unwrap_or("");
+    if strip(why).is_empty() {
+        return Err(PmError::usage("pause needs a --reason"));
+    }
+    let _guard = camp.lock(None)?;
+    let Some(state) = campaign_state(&json_list(camp.events()?))? else {
+        return Err(PmError::refused("not-open", vec![]));
+    };
+    let mut groups = camp.group_names()?;
+    groups.push(FINAL.to_string());
+    let mut running = Vec::new();
+    for name in groups {
+        if running_elsewhere(&camp.gate(&name)?) {
+            running.push(name);
+        }
+    }
+    if !running.is_empty() {
+        return Err(PmError::refused(
+            "gate-running",
+            vec![
+                ("groups", list_str(&running)),
+                ("hint", v("pause after the run ends")),
+            ],
+        ));
+    }
+    let name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut result = obj([
+        ("ok", Value::Bool(true)),
+        ("paused", v(&name)),
+        (
+            "resume",
+            Value::from(format!("{} resume {name} --reason <why>", camp.pm_prefix())),
+        ),
+    ]);
+    if state == "open" {
+        camp.emit("campaign-pause", vec![("reason", v(why))])?;
+    } else {
+        // a pause that stopped after its event only needs ACTIVE cleared
+        result.insert(
+            "note".into(),
+            v("the campaign was already paused; only ACTIVE was cleared"),
+        );
+    }
+    remove_if_present(&camp.base.join("ACTIVE"))?;
+    Ok(result)
+}
+
+/// `path.unlink(missing_ok=True)`.
+fn remove_if_present(path: &Path) -> Res<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(PmError::os(&e)),
+        _ => Ok(()),
+    }
+}
+
+/// Make a paused campaign active again: write ACTIVE, then campaign-resume, then reset
+/// the stall counters. ACTIVE is empty, or names this campaign when an earlier resume
+/// stopped before its event, so it opens its campaign itself.
+pub fn cmd_resume(base: &Path, executor: &str, paths: &Paths, args: &Args) -> Out {
+    let name = args.pos(0);
+    if !is_plain_name(name) {
+        return Err(PmError::usage(format!(
+            "not an instance name: {}",
+            repr_str(name)
+        )));
+    }
+    let why = args.opt("--reason").unwrap_or("");
+    if strip(why).is_empty() {
+        return Err(PmError::usage("resume needs a --reason"));
+    }
+    let dir = base.join(os_text(name));
+    if !dir.join("campaign.json").is_file() {
+        return Err(PmError::usage(format!(
+            "{}: not a campaign instance",
+            dir.display()
+        )));
+    }
+    let active = base.join("ACTIVE");
+    let current = if active.is_file() {
+        let raw = fs::read(&active).map_err(|e| PmError::os(&e))?;
+        let text = String::from_utf8(raw).map_err(|e| {
+            PmError::Internal(format!(
+                "UnicodeDecodeError: {}",
+                crate::py::decode_error(&e)
+            ))
+        })?;
+        strip(&text).to_string()
+    } else {
+        String::new()
+    };
+    if !current.is_empty() && current != name {
+        return Err(PmError::refused(
+            "another-campaign-active",
+            vec![
+                ("campaign", v(&current)),
+                (
+                    "hint",
+                    Value::from(format!(
+                        "pause it first: {} pause --reason <why>",
+                        pm_prefix(paths, base)
+                    )),
+                ),
+            ],
+        ));
+    }
+    let wrote = current.is_empty();
+    if wrote {
+        fs::write(&active, format!("{name}\n")).map_err(|e| PmError::os(&e))?;
+    }
+    let mut reached = false;
+    let outcome = resume_event(base, executor, paths, name, why, &mut reached);
+    if wrote && !reached {
+        // nothing else changed; leave ACTIVE as it was
+        remove_if_present(&active)?;
+    }
+    outcome
+}
+
+/// The part of `resume` that runs on the campaign ACTIVE names. `reached` turns true once
+/// ACTIVE is to stay: from there on a stopped resume goes on from its event.
+fn resume_event(
+    base: &Path,
+    executor: &str,
+    paths: &Paths,
+    name: &str,
+    why: &str,
+    reached: &mut bool,
+) -> Out {
+    let mut camp = Campaign::open(base, executor, paths)?;
+    let _guard = camp.lock(None)?;
+    let events = camp.events()?.clone();
+    let state = campaign_state(&json_list(&events))?;
+    if state != Some("paused") {
+        return Err(PmError::refused(
+            "not-paused",
+            vec![("state", state.map_or(Value::Null, Value::from))],
+        ));
+    }
+    let paused_at = events
+        .iter()
+        .rev()
+        .find(|e| eq_str(e.get("event"), "campaign-pause"))
+        .and_then(|e| e.get("utc"))
+        .and_then(Value::as_str)
+        .and_then(parse_time);
+    let seconds = paused_at.map_or(Value::Null, |at| {
+        crate::py::float_value(seconds_between(at, now()))
+    });
+    *reached = true;
+    let fields = vec![("reason", v(why)), ("paused_seconds", seconds.clone())];
+    match camp.try_emit("campaign-resume", fields) {
+        Ok(_) => {}
+        Err(EmitError::Os(err)) => {
+            return Err(PmError::usage(format!(
+                "resume stopped before writing its event ({}: {err}); \
+                 run the same resume again to write its event",
+                os_error_name(&err)
+            )))
+        }
+        Err(EmitError::Other(err)) => return Err(err),
+    }
+    reset_monitor(&camp)?;
+    Ok(obj([
+        ("ok", Value::Bool(true)),
+        ("resumed", v(name)),
+        ("paused_seconds", seconds),
+        ("next", Value::from(format!("{} status", camp.pm_prefix()))),
+    ]))
+}
+
 /// A command-line float (checked by the parser already).
 pub fn parse_float(text: &str) -> Res<f64> {
     crate::py::py_float(text)
@@ -173,45 +382,90 @@ pub fn parse_float(text: &str) -> Res<f64> {
         .map_err(|_| PmError::usage(format!("invalid float value: {}", repr_str(text))))
 }
 
-pub fn start_problems(camp: &mut Campaign, cell: &Obj, phase: &str) -> Res<Vec<String>> {
-    let state = need(cell, "state")?;
-    if !eq_str(Some(state), "open") {
-        return Ok(vec![format!("cell is {}", py_str(state))]);
-    }
-    let phases = camp.phases();
-    let name = py_str(need(cell, "cell")?);
-    let index = phases.iter().position(|p| p == phase).ok_or_else(|| {
-        PmError::Internal(format!("ValueError: {} is not in list", repr_str(phase)))
-    })?;
-    let mut problems = Vec::new();
-    for earlier in &phases[..index] {
-        if !eq_str(Some(&camp.phase_state(&name, earlier)?), "done") {
-            problems.push(format!("{earlier} is not done"));
+/// [`phase_blockers`] over the phase files and gate records it looks at, read in its
+/// order and no others.
+pub fn phase_problems(camp: &mut Campaign, cell: &Obj, phase: &str) -> Res<Vec<String>> {
+    let name = need(cell, "cell")?.clone();
+    let open = is_state(cell, "open")?;
+    let order = camp.phases();
+    let mut own = Obj::new();
+    if open {
+        let index = order.iter().position(|p| p == phase).ok_or_else(|| {
+            PmError::Internal(format!("ValueError: {} is not in list", repr_str(phase)))
+        })?;
+        for earlier in &order[..index] {
+            own.insert(earlier.clone(), camp.phase_state(&py_str(&name), earlier)?);
         }
     }
-    if phases.last().map(String::as_str) == Some(phase) {
-        let my_group = need(cell, "group")?.clone();
+    let mut phases = obj([(py_str(&name), Value::Object(own))]);
+    let mut gates = Obj::new();
+    if open && order.last().map(String::as_str) == Some(phase) {
         for need_name in list_or_empty(cell.get("needs"))? {
             let i = camp.cell_index(&need_name)?;
             let other = camp.cell_at(i).clone();
-            if eq_str(Some(need(&other, "state")?), "cancelled") {
+            if is_state(&other, "cancelled")? {
                 continue;
             }
-            let need_text = py_str(&need_name);
             let other_group = need(&other, "group")?;
-            if py_eq(other_group, &my_group) {
-                if !eq_str(Some(&camp.phase_state(&need_text, phase)?), "done") {
-                    problems.push(format!("needs {need_text}: its {phase} is not done"));
-                }
+            if py_eq(other_group, need(cell, "group")?) {
+                let state = camp.phase_state(&py_str(&need_name), phase)?;
+                // a cell that needs itself keeps the phases read for it above
+                let theirs = phases
+                    .entry(py_str(&need_name))
+                    .or_insert_with(|| Value::Object(Obj::new()));
+                as_obj_mut(theirs)?.insert(phase.to_string(), state);
             } else {
                 let group = py_str(other_group);
-                if !eq_str(Some(&camp.gate_state(&group)?), "passed") {
-                    problems.push(format!("needs {need_text}: gate {group} is not passed"));
-                }
+                gates.insert(group.clone(), camp.gate_state(&group)?);
             }
         }
     }
-    Ok(problems)
+    phase_blockers(
+        &Value::Object(camp.decl.clone()),
+        &Value::Object(phases),
+        &Value::Object(gates),
+        &name,
+        &v(phase),
+    )
+}
+
+fn require_conditions(camp: &mut Campaign, cell: &Obj, phase: &str) -> Res<()> {
+    let problems = phase_problems(camp, cell, phase)?;
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(PmError::refused(
+        "conditions-unmet",
+        vec![("problems", list_str(&problems))],
+    ))
+}
+
+fn placement_refusal(cell: &str, group: &str, missing: Vec<Value>) -> PmError {
+    PmError::refused(
+        "environment-unavailable",
+        vec![
+            ("cell", v(cell)),
+            ("group", v(group)),
+            ("missing", Value::Array(missing)),
+            (
+                "hint",
+                v(
+                    "move the requirement to the first group that provides it, or hand the \
+                     placement to a person (hitl open --kind placement); a retry cannot make it \
+                     appear",
+                ),
+            ),
+        ],
+    )
+}
+
+fn is_name(value: &Value) -> bool {
+    matches!(value, Value::String(s) if !s.is_empty())
+}
+
+/// `all(isinstance(v, str) and v for v in value or [])`.
+fn names_only(value: Option<&Value>) -> Res<bool> {
+    Ok(list_or_empty(value)?.iter().all(is_name))
 }
 
 pub fn cmd_phase_start(camp: &mut Campaign, args: &Args) -> Out {
@@ -225,13 +479,7 @@ pub fn cmd_phase_start(camp: &mut Campaign, args: &Args) -> Out {
             vec![("state", state_of(&data)?)],
         ));
     }
-    let problems = start_problems(camp, &cell, phase)?;
-    if !problems.is_empty() {
-        return Err(PmError::refused(
-            "conditions-unmet",
-            vec![("problems", list_str(&problems))],
-        ));
-    }
+    require_conditions(camp, &cell, phase)?;
     data.insert("state".into(), v("running"));
     data.insert("started".into(), Value::from(stamp_now()));
     data.insert("ended".into(), Value::Null);
@@ -268,6 +516,7 @@ pub fn cmd_phase_retry(camp: &mut Campaign, args: &Args) -> Out {
             ],
         ));
     }
+    require_conditions(camp, &cell, phase)?;
     if crate::py::ge_num(&data["retries"], camp.budget("stall_retries"))? {
         return Err(PmError::refused(
             "stall-retries-spent",
@@ -321,6 +570,7 @@ pub fn cmd_phase_close(camp: &mut Campaign, args: &Args) -> Out {
                 vec![("state", state_of(&data)?), ("hint", hint)],
             ));
         }
+        require_conditions(camp, &cell, phase)?;
         let proof = data["proof"].as_object().cloned().unwrap_or_default();
         let text = |key: &str| match proof.get(key) {
             Some(val) if truthy(val) => py_str(val),
@@ -411,8 +661,6 @@ pub fn cmd_phase_close(camp: &mut Campaign, args: &Args) -> Out {
     }
     Ok(result)
 }
-
-// --- gates --------------------------------------------------------------------------
 
 fn check_force(
     camp: &mut Campaign,
@@ -819,8 +1067,6 @@ pub fn cmd_check_invalidate(camp: &mut Campaign, args: &Args) -> Out {
     ]))
 }
 
-// --- exploration ----------------------------------------------------------------------
-
 /// Every exploration by id, with whether it is still open.
 fn explorations(camp: &mut Campaign) -> Res<Obj> {
     let events = camp.events()?.clone();
@@ -955,7 +1201,6 @@ pub fn cmd_check_run(camp: &mut Campaign, args: &Args) -> Out {
         Some(r) => r,
         None => run_check(camp, &check, &target, "explore", &plan, None, Some(explore))?,
     };
-    let _ = check_id(&check)?;
     let outcome = py_str(&result["outcome"]);
     let ok = outcome == "reused" || outcome == "covered" || eq_str(result.get("result"), "PASS");
     let mut out = obj([
@@ -1000,8 +1245,6 @@ pub fn cmd_explore_close(camp: &mut Campaign, args: &Args) -> Out {
         ("ref", v(reference)),
     ]))
 }
-
-// --- cells --------------------------------------------------------------------------
 
 /// The latest review round of a cell: `max` of `int(review_base or 0)` and the
 /// int (or bool) rounds of its review events, the value itself as the baseline kept it.
@@ -1234,6 +1477,22 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
     for other in parent.iter().chain(needs.iter()) {
         camp.cell_index(other)?;
     }
+    let requires = match spec.get("requires") {
+        Some(value) if truthy(value) => match value {
+            Value::Array(items) if items.iter().all(is_name) => items.clone(),
+            _ => return Err(PmError::usage("spec.requires must be a list of names")),
+        },
+        _ => Vec::new(),
+    };
+    let missing = missing_environments(
+        &Value::Object(camp.decl.clone()),
+        &v(&group),
+        &Value::Array(needs.clone()),
+        &Value::Array(requires.clone()),
+    )?;
+    if !missing.is_empty() {
+        return Err(placement_refusal(&name, &group, missing));
+    }
     let autos = camp
         .cells()?
         .iter()
@@ -1330,6 +1589,9 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
         ("parent", parent_v.clone()),
         ("state", v("open")),
     ]);
+    if !requires.is_empty() {
+        entry.insert("requires".into(), Value::Array(requires));
+    }
     if truthy(&base) {
         entry.insert("review_base".into(), base);
     }
@@ -1407,6 +1669,12 @@ pub fn cmd_cell_move(camp: &mut Campaign, args: &Args) -> Out {
     let source = need(&cell, "group")?.clone();
     if eq_str(Some(&source), group) {
         return Err(PmError::refused("same-group", vec![]));
+    }
+    let mut moved = cell.clone();
+    moved.insert("group".into(), v(group));
+    let missing = misplaced(&Value::Object(camp.decl.clone()), &moved)?;
+    if !missing.is_empty() {
+        return Err(placement_refusal(name, group, missing));
     }
     let checks = args
         .opt("--checks")
@@ -1778,8 +2046,6 @@ pub fn cmd_review_record(camp: &mut Campaign, args: &Args) -> Out {
     ]))
 }
 
-// --- handing over to a person -----------------------------------------------------------
-
 pub fn cmd_hitl_open(camp: &mut Campaign, args: &Args) -> Out {
     let kind = args.opt("--kind").unwrap_or("");
     let question = args.opt("--question").unwrap_or("");
@@ -1989,8 +2255,8 @@ pub fn cmd_brief(camp: &mut Campaign, args: &Args) -> Out {
     Ok(out)
 }
 
-pub fn cmd_monitor_reset(camp: &mut Campaign, _args: &Args) -> Out {
-    let _guard = camp.lock(None)?;
+/// Clear the stall counters and the session; keep only the running total of blocks.
+pub fn reset_monitor(camp: &Campaign) -> Res<()> {
     let total = match camp.monitor() {
         Ok(m) => need(&m, "total_blocks")?.clone(),
         Err(PmError::Usage(_)) => Value::from(0),
@@ -1998,6 +2264,11 @@ pub fn cmd_monitor_reset(camp: &mut Campaign, _args: &Args) -> Out {
     };
     let mut fresh = crate::campaign::default_monitor();
     fresh.insert("total_blocks".into(), total);
-    camp.save_monitor(&fresh)?;
+    camp.save_monitor(&fresh)
+}
+
+pub fn cmd_monitor_reset(camp: &mut Campaign, _args: &Args) -> Out {
+    let _guard = camp.lock(None)?;
+    reset_monitor(camp)?;
     Ok(obj([("ok", Value::Bool(true)), ("monitor", v("reset"))]))
 }

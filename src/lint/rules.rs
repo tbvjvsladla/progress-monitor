@@ -403,6 +403,16 @@ fn holds_placeholder(root: &Value, level: usize) -> LintResult<bool> {
     Ok(false)
 }
 
+/// Folders the placeholder check does not enter: the raw check logs at the instance
+/// root (`logs`) and the scratch work of a delegated job (`cells/<cell>/delegate/<n>/tmp`).
+fn unchecked_folder(parent: &[String], name: &str) -> bool {
+    match parent {
+        [] => name == "logs",
+        [cells, _, delegate, _] => cells == "cells" && delegate == "delegate" && name == "tmp",
+        _ => false,
+    }
+}
+
 /// (instance only) placeholders and the skeleton cell left behind.
 fn check_placeholders(target: &Path, add: &mut Findings) -> LintResult<()> {
     if exists(&target.join("cells").join(SKELETON_CELL)) {
@@ -412,11 +422,8 @@ fn check_placeholders(target: &Path, add: &mut Findings) -> LintResult<()> {
             "skeleton cell folder remains",
         );
     }
-    for parts in files_below(target)? {
+    for parts in files_below(target, unchecked_folder)? {
         let rel = parts.join("/");
-        if rel.starts_with("logs/") {
-            continue;
-        }
         let path = parts
             .iter()
             .fold(target.to_path_buf(), |p, part| p.join(os_name(part)));
@@ -938,7 +945,14 @@ mod tests {
     fn valid_instance() -> (PathBuf, PathBuf) {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let root = std::env::temp_dir().join(format!("pm-lint-rules-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        if let Err(err) = fs::remove_dir_all(&root) {
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::NotFound,
+                "remove {}: {err}",
+                root.display()
+            );
+        }
         fs::create_dir_all(&root).unwrap();
         let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/campaigns/_template");
         let instance = build_valid_instance(&template, &root).ok().unwrap();

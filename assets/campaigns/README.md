@@ -18,7 +18,7 @@
 campaigns/
 ├─ README.md           이 문서 (추적)
 ├─ _template/          뼈대 (추적)
-├─ ACTIVE              활성 인스턴스의 이름 한 줄 (비추적)
+├─ ACTIVE              활성 인스턴스의 이름 한 줄 (비추적). 닫거나 일시정지하면 지운다
 └─ <camp-id>/          인스턴스 (비추적)
    ├─ campaign.json    선언
    ├─ cells/<cell>/
@@ -58,6 +58,10 @@ campaigns/
 
 `cell.md`만 읽고 그 cell을 이어갈 수 없다면 `cell.md`가 모자란 것이다. 고쳐 쓴다.
 
+실행 중인 단계에 선행 조건이 생기면 `status`의 `blocked_by`에서 확인한다. 조건이 충족되면 같은 단계와 시도를 이어간다.
+
+`status`가 활성 캠페인이 없다고 답하면서 일시정지한 캠페인의 이름을 보이면, 그 캠페인은 닫힌 것이 아니라 자리를 비운 것이다. 재개는 사용자가 정한다(아래 「일시정지와 재개」).
+
 ## 캠페인을 여는 법
 
 1. `_template`을 `campaigns/<camp-id>/`로 복사한다.
@@ -71,7 +75,7 @@ campaigns/
 
 ## 채우는 규칙
 
-- **모르는 값을 그럴듯하게 채우지 않는다.** 정해지지 않았으면 그 사실을 사용자에게 올린다.
+- **모르는 값을 그럴듯하게 채우지 않는다.** 정해지지 않았으면 그 사실을 사용자에게 올린다. lint의 자리표시 검사에서는 검사 원시 로그(`logs/`)와 위임 작업의 임시 작업물(`cells/<cell>/delegate/<n>/tmp`)을 제외한다.
 - **검사는 실패할 수 있어야 한다.** 검사의 `cmd`와 단계의 `proof.check`는 결과를 직접 읽는 명령으로 쓴다. `expect`는 모든 확인이 통과했을 때만 나오는 표식으로 쓴다. 고정 문구를 찍는 명령은 검사가 아니다.
 - **단계의 증명은 가볍게 한다.** `proof.check`는 빌드나 정적 확인 같은 자기 확인이다. 묶음의 검사를 여기서 미리 돌리지 않는다.
 - **입력은 넓게 선언한다.** 검사의 `inputs`에는 결과를 바꿀 수 있는 경로를 모두 적는다. 빠뜨린 입력은 잘못된 재사용이 된다.
@@ -99,9 +103,11 @@ campaigns/
 | `budgets` | 상한(아래 표). plan에서 승인받은 값으로 적는다 |
 | `briefing` | `on_phase`(단계 전환 브리핑), `every_hours`(시간 단위, 없으면 `null`). `open`이 쓴다 |
 | `checks[]` | 검사의 선언(아래) |
-| `groups[]` | 검증 묶음. `group`(이름), `checks`(gate에서 돌릴 검사의 id) |
+| `groups[]` | 검증 묶음. `group`(이름), `checks`(gate에서 돌릴 검사의 id), 선택 `provides`(이 묶음에서 처음 갖춰지는 환경의 이름 목록. 예: 브랜치 내용, 실제 노드) |
 | `final.checks` | 캠페인을 닫기 전에 gate의 결과를 재사용하지 않고 돌릴 검사 |
-| `cells[]` | `cell`(폴더 이름), `goal`, `group`, `needs`(먼저 끝나야 하는 cell), `review`, `origin`, `parent`, `state` |
+| `cells[]` | `cell`(폴더 이름), `goal`, `group`, `needs`(먼저 끝나야 하는 cell), 선택 `requires`(수용에 필요한 환경의 이름 목록), `review`, `origin`, `parent`, `state` |
+
+**환경 배치.** cell이 쓸 수 있는 환경은 자기 묶음과, 구성원의 `needs`를 따라 기다리는 묶음들의 `provides`를 합친 것이다. `requires`에 그 밖의 환경이 있으면 숨은 순환이다(`needs`에는 순환이 없어도 그 환경은 뒤 묶음에서야 생긴다). 실행기는 `open`·`cell add`·`cell move`를 `environment-unavailable`로 거절하고, 이미 실행 중이면 마지막 단계를 막고 `misplaced` 항목으로 보이며 재시도를 지시하지 않는다. 해법은 그 요구를 환경이 처음 생기는 묶음의 cell로 옮기는 것이다. 사람이 정해야 하면 `hitl open --cell <cell> --kind placement`로 넘긴다. `status`는 `requires`를 선언한 cell에 그 목록을, 빠진 환경이 있으면 `missing_environments`도 보인다.
 
 **`checks[]`**
 
@@ -187,6 +193,8 @@ campaigns/
 | `event` | 필드 |
 |---|---|
 | `campaign-open` ★ | `cells`(`[{"cell", "group"}]`), `groups`, `briefing`, `briefing_source`(`user` 또는 `default`) |
+| `campaign-pause` | `reason` |
+| `campaign-resume` | `reason`, `paused_seconds`(마지막 일시정지부터의 초) |
 | `phase-start`, `phase-retry` | `cell`, `phase`, `attempt` |
 | `phase-close` | `cell`, `phase`, `ok`, `log` |
 | `check` | `check`, `outcome`, `scope`, `receipt`, `reason` |
@@ -224,6 +232,22 @@ campaigns/
 - 한 cell이 멈추면 그 cell과 같은 검증 묶음만 멈춘다. 다른 묶음의 cell을 계속한다.
 - 멈춘 cell과 사람을 기다리는 결정은 `journey.jsonl`에 사유와 함께 남고, 브리핑의 맨 위에 모아서 올린다.
 - 사용자 승인이 필요한 것은 프로젝트 규칙이 정한 것(최소한 목표·수용 기준·권한의 변경, 외부 발행, 파괴적 변경. `references/contract.md`), 검사 기준과 상한·검토 표시의 변경, 아래의 검토 상한이다.
+
+## 일시정지와 재개
+
+활성 캠페인은 하나다. 다른 캠페인을 먼저 해야 하면, 지금 캠페인을 닫지 않고 자리를 비운다. 일시정지와 재개는 사용자가 정하고, 실행기는 그 사유를 사건으로 남긴다.
+
+- `pm pause --reason <사유>`는 활성 캠페인에 쓴다.
+  - 묶음의 gate나 마지막 전체 검증이 다른 프로세스에서 실행 중이면 거절한다. 끝난 뒤에 한다.
+  - `campaign-pause` 사건을 남기고 `ACTIVE`를 지운다. 출력에 재개 명령이 있다.
+  - cell·단계·gate·검토·hitl은 그대로 둔다. 실행 중이던 단계도 `running`으로 남는다.
+  - 도중에 멈췄으면 같은 명령을 다시 부른다. 사건이 이미 남았으면 다시 쓰지 않고 `ACTIVE`만 지운다.
+- 일시정지한 캠페인은 다른 캠페인을 막지 않는다. `ACTIVE`에 다른 캠페인을 적고 `pm open`으로 연다.
+- `pm resume <camp-id> --reason <사유>`는 `ACTIVE`가 비었을 때 받는다. `ACTIVE`가 이미 그 캠페인을 가리키고 사건 기록이 일시정지 상태면(앞선 일시정지나 재개가 도중에 멈춘 경우) 그대로 받아 마친다. 다른 캠페인을 가리키거나 그 캠페인이 일시정지 상태가 아니면 거절한다.
+  - `ACTIVE`를 쓰고, `campaign-resume` 사건을 남기고, 종료 훅의 세션 묶음과 카운터를 비운다. 그다음은 「다시 시작할 때 읽는 순서」대로 이어 간다.
+  - 거절하면 아무것도 남기지 않는다. 이 명령이 쓴 `ACTIVE`도 지운다.
+  - 일시정지 상태를 확인한 뒤 사건 쓰기만 실패하면 `ACTIVE`는 남고 사건만 빠진다. 사건이 남을 때까지 실행기는 그 캠페인을 일시정지 중으로 보므로(단계 시간 예산에서 그 뒤 시간을 뺀다) 같은 `resume`을 곧바로 다시 부른다.
+- 일시정지한 구간은 단계의 시간 예산에 세지 않는다.
 
 ## 새 맥락 검토
 
@@ -340,6 +364,7 @@ lint --list-control          # 규칙별 자체검사 결과를 본다
 ## 끝낼 때
 
 - 모든 묶음이 통과하거나 멈추거나 취소되면 마지막 전체 검증을 돌리고, 그 결과를 1계층 checklist에 통합 검증으로 적는다. 멈춘 cell과 gate에서 확인되지 않은 검사는 그 상태 그대로 적는다.
+- 일시정지한 캠페인은 먼저 재개(`pm resume <camp-id> --reason <사유>`)한 뒤 마지막 전체 검증을 돌리고 끝낸다.
 - 끝난 인스턴스는 로컬에 남긴다. `ACTIVE`만 지우거나 다음 인스턴스로 바꾼다.
 - 인스턴스와 `ACTIVE`는 Git이 추적하지 않게 두기를 권한다(`pm init`이 `.gitignore` 예시를 보여 준다). 추적하는 것은 이 문서와 `_template`뿐이다.
 

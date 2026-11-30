@@ -9,11 +9,12 @@ use crate::campaign::Campaign;
 use crate::error::{PmError, Res};
 use crate::jsonio::{compact, digest};
 use crate::paths::Paths;
+use crate::pause::{answered_waits, json_list, pause_spans, phase_overdue};
 use crate::py::{
     eq_str, ge_num, need, num, obj, opt_truthy, plus_one, py_eq, py_str, strip, Num, Obj,
 };
 use crate::status::{actionable, briefing_due};
-use crate::time::{now, parse_time, stamp_now};
+use crate::time::stamp_now;
 use crate::{FINAL, TOOL};
 
 pub fn state_digest(camp: &mut Campaign) -> Res<String> {
@@ -58,6 +59,17 @@ pub fn state_digest(camp: &mut Campaign) -> Res<String> {
 
 fn directive(pm: &str, item: &Obj, count: Num, retries: Num) -> Res<(&'static str, String)> {
     let kind = py_str(need(item, "kind")?);
+    if kind == "misplaced" {
+        // a retry cannot provide a missing environment
+        return Ok((
+            "bypass",
+            format!(
+                "다시 시도하지 않고 사람에게 넘긴다: {pm} hitl open --cell {} --kind placement \
+                 --question <물음>",
+                py_str(need(item, "cell")?)
+            ),
+        ));
+    }
     let spent =
         kind == "phase-running" && ge_num(item.get("retries").unwrap_or(&Value::from(0)), retries)?;
     let text = |k: &str| item.get(k).map_or("None".to_string(), py_str);
@@ -140,14 +152,24 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj) -> Res<Option<Decision>
     if items.is_empty() {
         return Ok(None); // rule 3
     }
-    let budget_us = crate::time::timedelta_of(&camp.budget_value("phase_minutes"), 60 * 1_000_000)?;
-    let overdue = items.iter().find(|i| {
-        eq_str(i.get("kind"), "phase-running")
-            && i.get("started")
-                .and_then(Value::as_str)
-                .and_then(parse_time)
-                .is_some_and(|s| i128::from(now().utc_us - s.utc_us) > budget_us)
-    });
+    // the phase budget leaves out the cell's answered waits and the campaign's pauses
+    let budget = crate::py::seconds_of(&camp.budget_value("phase_minutes"))? * 60.0;
+    let moment = stamp_now();
+    let pauses = pause_spans(&json_list(camp.events()?), &moment)?;
+    let hitls = json_list(&camp.hitls()?);
+    let mut overdue = None;
+    for item in &items {
+        if !eq_str(item.get("kind"), "phase-running") {
+            continue;
+        }
+        let mut spans = pauses.clone();
+        spans.extend(answered_waits(&hitls, &py_str(need(item, "cell")?))?);
+        let started = item.get("started").and_then(Value::as_str);
+        if phase_overdue(started, &moment, budget, &Value::Array(spans))? {
+            overdue = Some(item);
+            break;
+        }
+    }
     if opt_truthy(payload.get("background_tasks")) && overdue.is_none() {
         return Ok(None); // rule 4
     }

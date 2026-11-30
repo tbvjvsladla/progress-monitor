@@ -1,0 +1,1211 @@
+{"fn": "parse_time", "args": [{"a": "b"}], "ok": null}
+{"fn": "parse_time", "args": [[]], "ok": null}
+{"fn": "parse_time", "args": [["a", 1]], "ok": null}
+{"fn": "parse_time", "args": [0], "ok": null}
+{"fn": "parse_time", "args": [{"a": {"b": "c"}}], "ok": null}
+{"fn": "parse_time", "args": [null], "ok": null}
+{"fn": "parse_time", "args": [{}], "ok": null}
+{"fn": "parse_time", "args": ["x"], "ok": null}
+{"fn": "parse_time", "args": [true], "ok": null}
+{"fn": "parse_time", "args": [{"zebra": 1, "apple": 2, "10": 3, "2": 4, "é": 5, "Apple": 6}], "ok": null}
+{"fn": "parse_time", "args": [{"n": 9007199254740993, "f": 1e+21, "t": 0.1, "neg": -7}], "ok": null}
+{"fn": "parse_time", "args": [[3, 1, 2]], "ok": null}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, true, ["a", 1]]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[]], "ok": null}
+{"fn": "campaign_state", "args": [[[], 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], {"a": "b"}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}]], "ok": null}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, 0, true]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], "x"]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, "x", {"a": "b"}]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, ["a", 1], {}]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [{"a": "b"}], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}]], "ok": null}
+{"fn": "campaign_state", "args": [[true, "x"]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", []]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, {}, []]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, "x", {"a": {"b": "c"}}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, ["a", 1]]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", "x", null]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, ["a", 1]]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [{}], "ok": null}
+{"fn": "campaign_state", "args": [[["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, "x"]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, "x", {"a": "b"}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, "x", 0]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], ["a", 1], []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", "x", true]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, true, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [0], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "campaign_state", "args": [["x", "x"]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", null]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, [], {}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], 0, {"a": {"b": "c"}}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", 0, true]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}]], "ok": null}
+{"fn": "campaign_state", "args": [[["a", 1], ["a", 1], []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x"]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], 0, null]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [{"a": {"b": "c"}}], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, {"a": {"b": "c"}}, {}]], "ok": null}
+{"fn": "campaign_state", "args": [[null, {"a": "b"}, {}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {"a": "b"}, ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, [], ["a", 1]]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {"a": "b"}]], "ok": null}
+{"fn": "campaign_state", "args": [["x", {"a": {"b": "c"}}, {"a": "b"}]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {"a": {"b": "c"}}, {"a": {"b": "c"}}]], "ok": null}
+{"fn": "campaign_state", "args": [[true, {}, null]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [null], "error": "TypeError: 'NoneType' object is not iterable"}
+{"fn": "campaign_state", "args": [["x", {"a": "b"}]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, "x", {"a": {"b": "c"}}]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, true, {}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", true, true]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", {"a": "b"}, true]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], ["a", 1], {}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], {"a": {"b": "c"}}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], ["a", 1], {}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, {}, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["a", 1]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, "x", []]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {"a": {"b": "c"}}]], "ok": null}
+{"fn": "campaign_state", "args": [[{"a": "b"}, "x", null]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], "x", 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, {"a": "b"}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", null, []]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {}]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, null, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, {}, "x"]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", 0]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, true, null]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, 0, []]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {"a": {"b": "c"}}, {"a": {"b": "c"}}]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [true], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "campaign_state", "args": [[[], {"a": {"b": "c"}}, 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, [], true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], null]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {"a": "b"}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, ["a", 1], []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, null, 0]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, {"a": {"b": "c"}}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": ["x"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, null, {"a": "b"}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, [], {"a": {"b": "c"}}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, true, []]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], "x"]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, true]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], [], {"a": "b"}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {}]], "ok": null}
+{"fn": "campaign_state", "args": [[null, 0]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, {}]], "ok": null}
+{"fn": "campaign_state", "args": [[null, "x", []]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, ["a", 1], {}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, 0]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], {"a": "b"}, null]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, null, ["a", 1]]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], {"a": {"b": "c"}}, 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, {}, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, "x", []]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, []]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], 0, true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {}, true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, ["a", 1], {"a": {"b": "c"}}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, {"a": "b"}, null]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, [], 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {}, {"a": {"b": "c"}}]], "ok": null}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, 0, "x"]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, null, {"a": "b"}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], [], []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], ["a", 1], ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {"a": "b"}, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, "x", true]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, 0, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {"a": "b"}, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", {}]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {"a": {"b": "c"}}]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {"a": {"b": "c"}}, "x"]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {}, {"a": {"b": "c"}}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, true, true]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], null, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, {}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, {}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {"a": "b"}, null]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", {}, []]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, "x", ["a", 1]]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {"a": {"b": "c"}}, ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], "x", ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, "x", {"a": "b"}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], ["a", 1], null]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", "x", ["a", 1]]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {"a": {"b": "c"}}, "x"]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, 0, []]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], [], ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], [], {"a": {"b": "c"}}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {}, {"a": "b"}]], "ok": null}
+{"fn": "campaign_state", "args": [["x", "x", []]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, [], null]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, null, "x"]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, 0, {"a": "b"}]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, "x"]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], null, {}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {}, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, 0, {}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", {}, {"a": "b"}]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], "x", true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, true, 0]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {"a": "b"}, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, true, {"a": "b"}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, [], true]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, "x"]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {"a": {"b": "c"}}, {"a": {"b": "c"}}]], "ok": null}
+{"fn": "campaign_state", "args": [[["a", 1], {}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, {}]], "ok": null}
+{"fn": "campaign_state", "args": [[{}, [], ["a", 1]]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {"a": "b"}, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, {}, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, true, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, null]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, true, true]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, "x", {}]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", [], ["a", 1]]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {"a": "b"}, 0]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, ["a", 1], {"a": {"b": "c"}}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {}, []]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[true, ["a", 1], {"a": "b"}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], [], {"a": "b"}]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, null, 0]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, {"a": "b"}, ["a", 1]]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": {"b": "c"}}, 0]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], null]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[null, {}, null]], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[0, [], null]], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[["a", 1], ["a", 1], "x"]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", true, {"a": "b"}]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{"a": "b"}, true, {"a": "b"}]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [["x", true]], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[{}, true, true]], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "campaign_state", "args": [[[], {}, []]], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["bo", "abc﻿bom"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, {"a": "b"}], "hello world"], "ok": []}
+{"fn": "pause_spans", "args": [[null, null], ""], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["a", 1], "ünïcödéa:b:c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[]], "İstanbul"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, true], ".leading"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "﻿bom"], "ok": []}
+{"fn": "pause_spans", "args": [[{"a": "b"}, null, ["a", 1]], ":"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [0, "ΣΊΣΥΦΟΣ"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "pause_spans", "args": [{}, "a"], "ok": []}
+{"fn": "pause_spans", "args": [[0, null], "line1\nline2.leading"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "İstanbul"], "ok": []}
+{"fn": "pause_spans", "args": [[[], "x", {"a": {"b": "c"}}], "﻿bom"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "line1\nline2"], "ok": []}
+{"fn": "pause_spans", "args": [[], "a😀b😀c"], "ok": []}
+{"fn": "pause_spans", "args": [[[], true, {"a": "b"}], "﻿bom"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "😀"], "ok": []}
+{"fn": "pause_spans", "args": [["x", ["a", 1]], "src/a/b.ts"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "İstanbul"], "ok": []}
+{"fn": "pause_spans", "args": [[], "straße"], "ok": []}
+{"fn": "pause_spans", "args": [[], "src/a/b.ts"], "ok": []}
+{"fn": "pause_spans", "args": [[{}, {"a": "b"}, "x"], "abctrailing."], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], ":"], "ok": []}
+{"fn": "pause_spans", "args": [[[], {"a": "b"}], "tab\tseparated"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "ab"], "ok": []}
+{"fn": "pause_spans", "args": [[], "tab\tseparated"], "ok": []}
+{"fn": "pause_spans", "args": [{"a": "b"}, "tab\tseparatedstraße"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, "x", 0], "aé"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "a..b"], "ok": []}
+{"fn": "pause_spans", "args": [[null, null, true], "emoji 👍🏽 mixabc"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", ".leading"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [true, "emoji 👍🏽 mix😀"], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, ["a", 1], true], "﻿bom"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], true], "hello world"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, [], "x"], "key_name-1"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], {}, {}], "😀./x/**/*.json"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, true], "./x/**/*.json"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null, "x", "x"], "aa😀b😀c"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "straße"], "ok": []}
+{"fn": "pause_spans", "args": [[["a", 1], "x"], "hellosrc/a/b.ts"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "é"], "ok": []}
+{"fn": "pause_spans", "args": [[], "./x/**/*.json"], "ok": []}
+{"fn": "pause_spans", "args": [[true, []], "İstanbul"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, 0, {}], "a..bemoji 👍🏽 mix"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [true, "{name} has {count} items"], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "pause_spans", "args": [["x", []], "trailing.a.b.c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, null], "İstanbula"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "HELLO"], "ok": []}
+{"fn": "pause_spans", "args": [[{}, "x"], "a😀b😀cİstanbul"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1]], "emoji 👍🏽 mix"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[]], "abc{name} has {count} items"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1]], ".leading"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[true], ":"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "ns:key.path"], "ok": []}
+{"fn": "pause_spans", "args": [["x", ["a", 1]], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x"], "abtrailing."], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [true, "HELLO"], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, {"a": "b"}], "a.b.c"], "ok": []}
+{"fn": "pause_spans", "args": [[{}], "😀"], "ok": []}
+{"fn": "pause_spans", "args": [[], "  padded  "], "ok": []}
+{"fn": "pause_spans", "args": [[{}], "﻿bom"], "ok": []}
+{"fn": "pause_spans", "args": [["x"], "﻿bom"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "Hello World"], "ok": []}
+{"fn": "pause_spans", "args": [[[]], "tab\tseparated😀"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, 0, true], "ab"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "key_name-1a😀b😀c"], "ok": []}
+{"fn": "pause_spans", "args": [[[]], "a..b"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{}, "ns:key.path"], "ok": []}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "  padded  "], "ok": []}
+{"fn": "pause_spans", "args": [[null, {}, "x"], ""], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1], {"a": {"b": "c"}}, {"a": "b"}], "a..b"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0], "a😀b😀cns:key.path"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}], "İstanbulkey_name-1"], "ok": []}
+{"fn": "pause_spans", "args": [["x", [], null], "hello"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "ΣΊΣΥΦΟΣ"], "ok": []}
+{"fn": "pause_spans", "args": [[true, {}, "x"], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, [], []], "  padded  "], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[true, {"a": "b"}, {"a": "b"}], "emoji 👍🏽 mix"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null], "éΣΊΣΥΦΟΣ"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, {"a": "b"}, ["a", 1]], "Hello World"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[]], "straße"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "﻿bom.leading"], "ok": []}
+{"fn": "pause_spans", "args": [[], "日本語のテキスト﻿bom"], "ok": []}
+{"fn": "pause_spans", "args": [[{"a": "b"}], ".leading"], "ok": []}
+{"fn": "pause_spans", "args": [[[], {"a": "b"}], "ab"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1], ["a", 1]], "src/a/b.ts"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}], "src/a/b.tsHello World"], "ok": []}
+{"fn": "pause_spans", "args": [[null, {"a": "b"}, "x"], "a  padded  "], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "日本語のテキスト"], "ok": []}
+{"fn": "pause_spans", "args": [["x", null, {"a": {"b": "c"}}], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], ""], "ok": []}
+{"fn": "pause_spans", "args": [[], "ünïcödé"], "ok": []}
+{"fn": "pause_spans", "args": [[["a", 1], {"a": "b"}, {}], "﻿bom"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], ["a", 1], {"a": {"b": "c"}}], "  padded  "], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, ["a", 1], null], ".leading"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[true], "  padded  "], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, null], "{name} has {count} items"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "HELLOabc"], "ok": []}
+{"fn": "pause_spans", "args": [[{"a": "b"}, [], true], "﻿bom"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, {}, {"a": {"b": "c"}}], "😀src/a/b.ts"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x", "x", ["a", 1]], "HELLOİstanbul"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "hello"], "ok": []}
+{"fn": "pause_spans", "args": [[["a", 1]], "straßeab"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{"a": {"b": "c"}}, "a😀b😀c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{"a": {"b": "c"}}, "{name} has {count} items"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "emoji 👍🏽 mixabc"], "ok": []}
+{"fn": "pause_spans", "args": [[true, {}, {"a": {"b": "c"}}], "a..bline1\nline2"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "日本語のテキストline1\nline2"], "ok": []}
+{"fn": "pause_spans", "args": [null, "hello world"], "error": "TypeError: 'NoneType' object is not iterable"}
+{"fn": "pause_spans", "args": [[["a", 1], null, {}], ":"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[true, true], "İstanbul"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, "x", []], "a.b.c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null], "tab\tseparated"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null, []], "a"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], ".leadingsrc/a/b.ts"], "ok": []}
+{"fn": "pause_spans", "args": [[true, {"a": "b"}], "hello world"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}, true], "hello"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "a:b:c"], "ok": []}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}], ".leading"], "ok": []}
+{"fn": "pause_spans", "args": [[{}, {}, null], "a:b:c  padded  "], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, {"a": {"b": "c"}}, {"a": {"b": "c"}}], "hello"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [null, "İstanbula.b.c"], "error": "TypeError: 'NoneType' object is not iterable"}
+{"fn": "pause_spans", "args": [[], "{name} has {count} items"], "ok": []}
+{"fn": "pause_spans", "args": ["x", "tab\tseparated"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x", null], "trailing."], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null, {"a": {"b": "c"}}], "./x/**/*.json"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "key_name-1"], "ok": []}
+{"fn": "pause_spans", "args": [[["a", 1], ["a", 1]], "日本語のテキスト"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null, "x", true], "tab\tseparated"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1]], "line1\nline2"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{"a": {"b": "c"}}, "é"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, {}], "Hello World"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], []], "a.b.c"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}], "İstanbul"], "ok": []}
+{"fn": "pause_spans", "args": [[0], "aa😀b😀c"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "hellotab\tseparated"], "ok": []}
+{"fn": "pause_spans", "args": [[], "ünïcödéline1\nline2"], "ok": []}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, "x"], "a:b:c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x"], "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}, true, "x"], "tab\tseparated"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [0, "  padded  a:b:c"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "pause_spans", "args": [[{}, {"a": "b"}], ""], "ok": []}
+{"fn": "pause_spans", "args": [[["a", 1]], "a:b:c"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[]], "HELLO"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{"a": "b"}, "line1\nline2"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x", ["a", 1]], "a.b.ca..b"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [null, "./x/**/*.jsonkey_name-1"], "error": "TypeError: 'NoneType' object is not iterable"}
+{"fn": "pause_spans", "args": [[[]], "a:b:c"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, ["a", 1]], "HELLO"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [true, "  padded  "], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "pause_spans", "args": [0, "key_name-1"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "pause_spans", "args": [[0], "{name} has {count} items"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, []], "./x/**/*.json"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "X"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, {}], ""], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, ["a", 1]], "ünïcödé"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}, true, "x"], "İstanbul"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "line1\nline2ünïcödé"], "ok": []}
+{"fn": "pause_spans", "args": [[true], "aline1\nline2"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1]], "a😀b😀c  padded  "], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}], "a..b"], "ok": []}
+{"fn": "pause_spans", "args": [0, "ab"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "pause_spans", "args": [[[]], "abcHELLO"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x"], ":"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}, ["a", 1], []], "a😀b😀c"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[true, 0, null], "./x/**/*.json"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1], 0], "key_name-1"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], "x"], "hello world"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}], "a.b.c"], "ok": []}
+{"fn": "pause_spans", "args": [[], "hello worldabc"], "ok": []}
+{"fn": "pause_spans", "args": [[["a", 1], {"a": {"b": "c"}}, {"a": {"b": "c"}}], "Hello World"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0], "a..b"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{}, "a:b:c"], "ok": []}
+{"fn": "pause_spans", "args": [[], "trailing."], "ok": []}
+{"fn": "pause_spans", "args": [{"a": {"b": "c"}}, "ab"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}], "  padded  "], "ok": []}
+{"fn": "pause_spans", "args": [[{}, {"a": "b"}], "a:b:c"], "ok": []}
+{"fn": "pause_spans", "args": [[null, true, {}], "﻿bom./x/**/*.json"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[null, 0, {"a": {"b": "c"}}], "{name} has {count} items"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [0, "Hello World"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "pause_spans", "args": [[null, "x", true], "key_name-1"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], {}, true], "emoji 👍🏽 mix"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, "x"], "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}], "é"], "ok": []}
+{"fn": "pause_spans", "args": [["a", 1], "tab\tseparated"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[[], true], ""], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{}, true], "line1\nline2"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "hello world"], "ok": []}
+{"fn": "pause_spans", "args": [[0, {"a": "b"}, 0], "src/a/b.ts"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[], "a"], "ok": []}
+{"fn": "pause_spans", "args": [["x", {"a": "b"}], "tab\tseparateda"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [{"a": {"b": "c"}}, "a.b.c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0, {}, true], "hello world"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[["a", 1], true], "hello"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": {"b": "c"}}], "é"], "ok": []}
+{"fn": "pause_spans", "args": [["x", 0], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[{"a": "b"}, null], "absrc/a/b.ts"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [["x"], "src/a/b.ts"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": [[0], "tab\tseparatedline1\nline2"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "héllo wörld"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "👍🏽 thumbs"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "日本語"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", ""], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "é"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "İstanbul"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "straße"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "ılık ırmak"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "👨‍👩‍👧 family"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "a b"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "a😀b"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "﻿bom"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "a²b x½ y①"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "aⅠb Ⅻ"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "a𐐀b 𝐀bc"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "pause_spans", "args": ["x", "कि ٣٤"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "﻿bom"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, ["a", 1], null], "İstanbul"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "./x/**/*.json"], "ok": []}
+{"fn": "answered_waits", "args": [[], "helloa"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "a..b"], "ok": []}
+{"fn": "answered_waits", "args": [[[], ["a", 1], true], "hello world"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, {"a": "b"}, {"a": "b"}], "Hello Worldkey_name-1"], "ok": []}
+{"fn": "answered_waits", "args": [true, "hello"], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "answered_waits", "args": [true, "Hello World"], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "answered_waits", "args": [["x", null], "a😀b😀c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, []], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": ["x", "line1\nline2"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, "x", "x"], "😀"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", [], {"a": {"b": "c"}}], "key_name-1"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, true], "tab\tseparated"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": ["x", "a..b"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], ":"], "ok": []}
+{"fn": "answered_waits", "args": [[], "ns:key.path"], "ok": []}
+{"fn": "answered_waits", "args": [["x", {"a": "b"}], "tab\tseparated"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0], "hello world"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{"a": "b"}, "straße"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[]], "é"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1], true], "HELLO"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "{name} has {count} itemstab\tseparated"], "ok": []}
+{"fn": "answered_waits", "args": [[], "日本語のテキストhello world"], "ok": []}
+{"fn": "answered_waits", "args": [[[], "x", null], "a😀b😀c"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, 0], "é"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0], "a..b"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", 0], "ünïcödé"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{}, "ns:key.pathkey_name-1"], "ok": []}
+{"fn": "answered_waits", "args": [[true, {"a": {"b": "c"}}], "emoji 👍🏽 mix"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1]], ".leading"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{"a": {"b": "c"}}, "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, {}, true], "a..b"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "Hello World"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": "b"}, "x"], "a:b:c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, {"a": {"b": "c"}}], "a.b.c./x/**/*.json"], "ok": []}
+{"fn": "answered_waits", "args": [[true, true, null], "日本語のテキスト"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[], null], "abc"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "line1\nline2HELLO"], "ok": []}
+{"fn": "answered_waits", "args": [{}, ":"], "ok": []}
+{"fn": "answered_waits", "args": [[{}], "line1\nline2"], "ok": []}
+{"fn": "answered_waits", "args": [[["a", 1], {}, {}], "emoji 👍🏽 mix"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[], {"a": {"b": "c"}}], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1], {}], "é"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true], "src/a/b.ts"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "line1\nline2emoji 👍🏽 mix"], "ok": []}
+{"fn": "answered_waits", "args": [[], "hello world"], "ok": []}
+{"fn": "answered_waits", "args": [[true, []], "hello world"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, true], "ünïcödé"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", ["a", 1]], "emoji 👍🏽 mixns:key.path"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", {"a": "b"}, null], "line1\nline2"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true], "a"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, {}], "a😀b😀c"], "ok": []}
+{"fn": "answered_waits", "args": [["a", 1], "ns:key.path"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true], ".leading"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null, {"a": {"b": "c"}}, []], "hello world"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [0, "é"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "answered_waits", "args": [[], "ns:key.path日本語のテキスト"], "ok": []}
+{"fn": "answered_waits", "args": [[true], "hello world"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null, {}], "HELLO"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true], "emoji 👍🏽 mix"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, 0, {"a": {"b": "c"}}], ":emoji 👍🏽 mix"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{"a": "b"}, "HELLOa.b.c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, "x", 0], "tab\tseparatedstraße"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [true, ":"], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "answered_waits", "args": [[[], ["a", 1], {"a": {"b": "c"}}], "é"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1], {}, []], "Hello World"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[], "x"], "trailing."], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, ["a", 1]], "a.b.c"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [0, ":"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "answered_waits", "args": [[["a", 1]], "a..b"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", {"a": "b"}], "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, {}], "  padded  ab"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, [], null], "😀"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, {}], "Hello World"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "Hello World"], "ok": []}
+{"fn": "answered_waits", "args": [["x", null], "{name} has {count} items"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, ["a", 1]], "src/a/b.ts"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["a", 1], "ünïcödé"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{"a": {"b": "c"}}, "a:b:c"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, "x", {"a": {"b": "c"}}], "tab\tseparated"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, 0, []], "a.b.c"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x"], "Hello Worldİstanbul"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true], "Hello World"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, {}], "emoji 👍🏽 mix"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": "b"}, null, {"a": {"b": "c"}}], "😀"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "hello"], "ok": []}
+{"fn": "answered_waits", "args": [[0, null], "😀"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", "x"], "ünïcödé"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, {}], "key_name-1"], "ok": []}
+{"fn": "answered_waits", "args": [{"a": "b"}, "﻿bom"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], ""], "ok": []}
+{"fn": "answered_waits", "args": [[], ".leading"], "ok": []}
+{"fn": "answered_waits", "args": [[], "İstanbul"], "ok": []}
+{"fn": "answered_waits", "args": [[["a", 1], ["a", 1], "x"], "emoji 👍🏽 mix"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, ["a", 1]], "tab\tseparatedünïcödé"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", true], "Hello World"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "ünïcödé日本語のテキスト"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": "b"}], "hello"], "ok": []}
+{"fn": "answered_waits", "args": [["a", 1], "日本語のテキスト"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, ["a", 1]], "İstanbul"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", 0, ["a", 1]], "é"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1], {"a": {"b": "c"}}, {"a": {"b": "c"}}], "{name} has {count} items"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "日本語のテキスト"], "ok": []}
+{"fn": "answered_waits", "args": [{"a": "b"}, "😀"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, []], "abc"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "a..b"], "ok": []}
+{"fn": "answered_waits", "args": [0, "  padded  "], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "answered_waits", "args": [[0, ["a", 1]], "a"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "a:b:c"], "ok": []}
+{"fn": "answered_waits", "args": [[null, ["a", 1], 0], "  padded  ns:key.path"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null, []], "key_name-1"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, {"a": {"b": "c"}}, ["a", 1]], "HELLO"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], ":"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, 0, {"a": "b"}], "./x/**/*.json"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}], "hello world"], "ok": []}
+{"fn": "answered_waits", "args": [[null, []], "a"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [0, "key_name-1"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "tab\tseparated"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, null], "﻿bom"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x"], "ünïcödé"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[]], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, "x"], "  padded  "], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": ["b", "ab﻿bom"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "😀ab"], "ok": []}
+{"fn": "answered_waits", "args": [[null, null], "ünïcödé"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, {"a": "b"}, null], "😀"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "﻿bomtab\tseparated"], "ok": []}
+{"fn": "answered_waits", "args": [[], "a.b.c😀"], "ok": []}
+{"fn": "answered_waits", "args": [[null], "é"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "a"], "ok": []}
+{"fn": "answered_waits", "args": [null, "line1\nline2"], "error": "TypeError: 'NoneType' object is not iterable"}
+{"fn": "answered_waits", "args": [[], "a./x/**/*.json"], "ok": []}
+{"fn": "answered_waits", "args": [[{}, ["a", 1], true], "hello"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, [], ["a", 1]], "tab\tseparated"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "﻿bom"], "ok": []}
+{"fn": "answered_waits", "args": [[{}, "x"], "ns:key.path"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["a", 1], "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", ["a", 1]], "{name} has {count} itemsHELLO"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, true, {"a": "b"}], "﻿bom"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1], true], "./x/**/*.json"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[], null], "tab\tseparated"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "trailing."], "ok": []}
+{"fn": "answered_waits", "args": [[null], "a.b.c"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{"a": {"b": "c"}}, "hello world"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "HELLO"], "ok": []}
+{"fn": "answered_waits", "args": [null, "./x/**/*.json"], "error": "TypeError: 'NoneType' object is not iterable"}
+{"fn": "answered_waits", "args": [[["a", 1], null], "﻿bom"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[], 0], "ab"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1]], "straße"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "Hello World"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}], "key_name-1"], "ok": []}
+{"fn": "answered_waits", "args": [[0], ":"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0], "Hello Worldé"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, null], "﻿bom"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, ["a", 1]], "emoji 👍🏽 mix"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": "b"}, null, true], "日本語のテキスト:"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true], "ab"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, 0], "hello{name} has {count} items"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "İstanbulline1\nline2"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": "b"}, []], "abc"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[true, {"a": "b"}], "ab"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], ":{name} has {count} items"], "ok": []}
+{"fn": "answered_waits", "args": [[["a", 1], null], "é.leading"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}], "日本語のテキスト"], "ok": []}
+{"fn": "answered_waits", "args": [[], "abc"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "﻿bom"], "ok": []}
+{"fn": "answered_waits", "args": [[[], true, {"a": {"b": "c"}}], "trailing."], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x", {"a": "b"}, {"a": {"b": "c"}}], "日本語のテキスト"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "a"], "ok": []}
+{"fn": "answered_waits", "args": [[[], null, []], "ünïcödé"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1]], "HELLO"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [["x"], "Hello World"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "ünïcödé"], "ok": []}
+{"fn": "answered_waits", "args": [["x"], "line1\nline2"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null, "x"], "ab"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null, null], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "a..b{name} has {count} items"], "ok": []}
+{"fn": "answered_waits", "args": [0, "İstanbul./x/**/*.json"], "error": "TypeError: 'int' object is not iterable"}
+{"fn": "answered_waits", "args": [[["a", 1], {}], "hello"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "a😀b😀c"], "ok": []}
+{"fn": "answered_waits", "args": [[0, null], "straße"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[[], {"a": {"b": "c"}}], "straßeline1\nline2"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [{"a": "b"}, "key_name-1"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "hello"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "  padded  "], "ok": []}
+{"fn": "answered_waits", "args": [[{}, {"a": {"b": "c"}}], "a😀b😀c"], "ok": []}
+{"fn": "answered_waits", "args": [["x", true, null], "  padded  "], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[], "a😀b😀ca😀b😀c"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}], "abcé"], "ok": []}
+{"fn": "answered_waits", "args": [{}, "{name} has {count} items"], "ok": []}
+{"fn": "answered_waits", "args": [true, "trailing."], "error": "TypeError: 'bool' object is not iterable"}
+{"fn": "answered_waits", "args": [{"a": {"b": "c"}}, "key_name-1"], "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[["a", 1]], "é"], "error": "AttributeError: 'list' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[0, [], "x"], "a:b:c"], "error": "AttributeError: 'int' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[{}, {"a": "b"}], "ns:key.path"], "ok": []}
+{"fn": "answered_waits", "args": [[{"a": {"b": "c"}}, {}], "straße"], "ok": []}
+{"fn": "answered_waits", "args": [[true, [], {}], "ns:key.path"], "error": "AttributeError: 'bool' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "héllo wörld"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "👍🏽 thumbs"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "日本語"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], ""], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "İstanbul"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "straße"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "ılık ırmak"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "👨‍👩‍👧 family"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "a b"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "ΣΊΣΥΦΟΣ"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "a😀b"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "a²b x½ y①"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "aⅠb Ⅻ"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "a𐐀b 𝐀bc"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "answered_waits", "args": [[null], "कि ٣٤"], "error": "AttributeError: 'NoneType' object has no attribute 'get'"}
+{"fn": "covered_seconds", "args": [[], "é", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[":", "﻿bomHello World"], ["😀"]], "ab", "a:b:cünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a..b", "😀", ""], ["{name} has {count} items", "Hello World", "emoji 👍🏽 mixΣΊΣΥΦΟΣ"], ["{name} has {count} items"]], "src/a/b.ts", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ΣΊΣΥΦΟΣhello world", "﻿bom", "İstanbula"], []], "src/a/b.ts", "trailing."], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a.b.chello", "c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["  padded  ", "straße"], []], "😀", "😀"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[""], ["😀", "  padded  "], ["﻿bom", "src/a/b.ts", ":"]], "﻿bom", "src/a/b.ts"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "ünïcödé", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "😀Hello World", "a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], ":", "straßeabc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["src/a/b.ts", ".leading", "ns:key.path"], ["abc"]], "straße", "key_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["﻿bomΣΊΣΥΦΟΣ"]], "", "😀"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hello", "a😀b😀c", "  padded  src/a/b.ts"]], "abc", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["﻿bom", "key_name-1.leading", "İstanbul"], ["./x/**/*.json:"], ["a:b:c", "", "emoji 👍🏽 mix"]], "./x/**/*.json", "tab\tseparated"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "日本語のテキスト", "key_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "a😀b😀c", "ΣΊΣΥΦΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["tab\tseparated"], []], "İstanbul", "u"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "./x/**/*.json", "/X/**/*.JSO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "İstanbul", "./x/**/*.json"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["  padded  ", "{name} has {count} items./x/**/*.json", "a.b.c"], ["İstanbul日本語のテキスト"]], ".leading", "DING"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["key_name-1", "src/a/b.ts", "abc"], []], "HELLO", "{name} has {count} items"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a..ba😀b😀c"], ["hello world", "HELLO"]], "HELL", "HELLO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["﻿bom"], [], ["key_name-1﻿bom"]], "straße", "abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "straße", "a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a:b:c😀"], ["日本語のテキスト./x/**/*.json"]], "  padded  ", "a:b:c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a:b:c", "hello"], ["Hello World"]], "😀.leading", "i"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["ünïcödé", "emoji 👍🏽 mix", "trailing."], ["İstanbul"]], "lH", "İstanbulHELLO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキスト"], ["ns:key.path"]], "a..b", "﻿bom"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[":", "abİstanbul", "trailing."], [".leadingtab\tseparated", "hello worldab", "a.b.cHELLO"], ["abab"]], "key_name-1", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["straße", "emoji 👍🏽 mix"]], "hello{name} has {count} items", "a.b.cHELLO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ab", "a😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["emoji 👍🏽 mix", "﻿bom", "Hello World"], [], ["İstanbul"]], "Hello World", "ab"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["src/a/b.ts", "trailing.", "a😀b😀c"], [], []], "abc", "ΣΊΣΥΦΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["Hello World", ".leading"], [], ["trailing.", "😀", "é"]], "line1\nline2", "in"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["tab\tseparated", "a.b.c"]], ":", ":"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["abc"]], "日本語のテキスト", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["HELLO", "hello world"], []], "key_name-1", "a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[".leading"]], "ΣΊΣΥΦΟΣa.b.c", "ΊΣΥΦ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["trailing.a", "src/a/b.ts"], ["a.b.c"], ["日本語のテキスト", "  padded  ", "a"]], "😀😀", "a:b:ca😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["  padded  ", ".leading", "日本語のテキスト"]], "😀", "a"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "HELLO", "./x/**/*.json"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["", "a..b", "emoji 👍🏽 mix"], ["a😀b😀c", "a", "key_name-1src/a/b.ts"], ["日本語のテキスト", "ΣΊΣΥΦΟΣ", "ΣΊΣΥΦΟΣ"]], "😀", "ab"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "b", "ab"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["Hello World"], ["😀", "straße", "  padded  "], ["ns:key.path.leading"]], "emoji 👍🏽 mix", "  padded  "], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], ":ΣΊΣΥΦΟΣ", "Hello Worldtrailing."], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["é"], ["key_name-1a😀b😀c"]], "ünïcödé", "ï"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "emoji 👍🏽 mix", ".leading"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], [], ["a:b:ca😀b😀c"]], "İ", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["abc", "ab", "abc"], ["ünïcödéline1\nline2", "straße"]], "Hello World", "straßehello"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["{name} has {count} items", "ünïcödé", "hello world"], []], "abc", "abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[".leading", "{name} has {count} itemsline1\nline2"], ["key_name-1:", "İstanbul"], ["abc", ".leading", "src/a/b.ts"]], "  padded  emoji 👍🏽 mix", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["{name} has {count} items"]], "İstanbul", "aé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[":HELLO"], ["./x/**/*.json", "tab\tseparated", "﻿bom"], ["hello world", "a./x/**/*.json"]], "{name} has {count} items", "HELLO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ns:key.path", "a.b.c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "", "a😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["Hello WorldΣΊΣΥΦΟΣ", "HELLO", "ünïcödé"]], "日本語のテキスト", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a..b", "key_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], [], ["straße"]], "src/a/b.ts.leading", "abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], [], ["src/a/b.tsHELLO", "Hello World{name} has {count} items"]], "{name} has {count} items", "e} h"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["a"]], "ns:key.path", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["Hello Worldünïcödé"], ["ΣΊΣΥΦΟΣ"]], "src/a/b.tsé", "a/b.tse"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキストemoji 👍🏽 mix", "key_name-1"], ["a.b.c", "ΣΊΣΥΦΟΣünïcödé", "emoji 👍🏽 mix"], []], "Hello World", "日本語のテキスト"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["tab\tseparated", "a:b:c", "{name} has {count} itemstab\tseparated"], []], "helloé", "{name} has {count} items"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ns:key.path", "trailing."]], "src/a/b.ts", "ns:key.path"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["﻿bom", "abc", "😀hello world"]], "ab", "a.b.c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "A:B", "a:b:c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["./x/**/*.jsonemoji 👍🏽 mix"], ["日本語のテキスト", ":", "straße"], ["ns:key.pathstraße", "ab", "é"]], "line1\nline2", "Hello World"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["{name} has {count} items"], ["emoji 👍🏽 mix", "straße"], ["a:b:cünïcödé", "line1\nline2日本語のテキスト"]], "", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["  padded  ", "😀hello", "😀"]], "/x/**/*.jso", "./x/**/*.json"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["key_name-1", "İstanbul", "HELLO"], ["abc", "key_name-1", "src/a/b.ts"], ["a", "İstanbul", "😀"]], "  padded  a:b:c", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキスト"]], "ünïcödé", ":"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], ".leading", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ab", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["emoji 👍🏽 mix", "a", "ünïcödé./x/**/*.json"], []], "a:b:c", ":b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "straße", "ße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "b", "a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["HELLO"], ["😀", "src/a/b.ts", "  padded  "], ["a.b.c", "a..b./x/**/*.json", "﻿boma.b.c"]], "ünïcödésrc/a/b.ts", "  padded  "], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ΣΊΣΥΦΟΣ", "ΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["HELLO"], ["İstanbul", "ünïcödé", ""]], "HELLO", "O"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[".leading"], ["ΣΊΣΥΦΟΣ", "a:b:c", "éa😀b😀c"], []], "😀", "emoji 👍🏽 mix"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "😀", "a"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["emoji 👍🏽 mix{name} has {count} items"]], "ab", "a"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["line1\nline2", "emoji 👍🏽 mix", "ab"]], "src/a/b.ts", "b."], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["straße"], ["{name} has {count} items", "a😀b😀c"], ["key_name-1", "", "abkey_name-1"]], "ünïcödéHELLO", "line1\nline2.leading"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["ΣΊΣΥΦΟΣ", "ünïcödé", "﻿bom"], ["hello"]], "a:b:c", "a:b:c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["😀", "emoji 👍🏽 mix"]], "ab", "tab\tseparateda"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "﻿bomé", "emoji 👍🏽 mix"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["{name} has {count} items", "line1\nline2", "﻿bom"], ["key_name-1emoji 👍🏽 mix", "line1\nline2a.b.c"]], "a:b:c", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "a:b:ca", ":ca"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["line1\nline2", "HELLO", "a:b:c"], [], ["a..b"]], "İstanbul", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ns:key.path"], ["line1\nline2", "ns:key.path", "hello world😀"], ["😀", "ns:key.pathline1\nline2"]], "日本語のテキスト", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["Hello Worldstraße", ":./x/**/*.json"], ["aΣΊΣΥΦΟΣ", ""]], "CÖ", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["{name} has {count} itemsΣΊΣΥΦΟΣ", "{name} has {count} items", "a.b.csrc/a/b.ts"]], "a:b:c", "src/a/b.ts"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["line1\nline2", "a", "abc"], []], "hellostraße", "straßea.b.c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["tab\tseparated", "😀", "ns:key.path"], [], []], "emoji 👍🏽 mix", " 👍🏽 m"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "日本語のテキスト", "abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ns:key.path", "HELLO"]], "line1\nline2", "ΣΊΣΥΦΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["  padded  ", "ΣΊΣΥΦΟΣa..b"], ["{name} has {count} items"], ["😀abc", "hello", "trailing."]], "./x/**/*.json", "  padded  "], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a"]], "emoji 👍🏽 mixhello", "hello"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキスト", ".leading", "  padded  "], []], "  padded  ", "tab\tseparated"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hellotrailing."], [".leading", "Hello World", "a😀b😀c"], ["trailing.straße"]], "emoji 👍🏽 mix", "Hello World"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["abc"], ["emoji 👍🏽 mix", "src/a/b.ts"], ["abc", "ΣΊΣΥΦΟΣ"]], "cöd", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["astraße", "hello world", "abcns:key.path"], []], "ΣΊΣΥΦΟΣ", "a.b.c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "ünïcödé", "NÏ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hello", ":", "./x/**/*.jsonHELLO"], []], "ΣΊΣΥΦΟΣ", "./x/**/*.json"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["trailing."]], "y.", "ns:key.path"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "tra", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "{name} has {count} items", "./x/**/*.json"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["ünïcödé", "abc", "ünïcödé"]], "é", "a😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["straße", "ΣΊΣΥΦΟΣ"]], "tab\tseparated", "﻿bom"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["é"]], "ünïcödé", "ï"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["emoji 👍🏽 mixé", "a😀b😀c", "é"]], "trailing.", "﻿bom"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "key_name-1日本語のテキスト", "ト"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "", "trailing."], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["{name} has {count} items", "./x/**/*.json", "ünïcödé"]], "Hello World", "ns:key.path"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], []], "a", "A"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["Hello Worldhello", "", "abc"], ["  padded  ", "é"]], "ab", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["emoji 👍🏽 mixkey_name-1"], [], ["a:b:c"]], "ab", "HELLO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[".leading"]], "trailing.😀", "a😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "D  ", "  padded  abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "./x/**/*.jsonhello world", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hellons:key.path", "İstanbul"]], "", "a:b:c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "﻿bomhello world", "ns:key.path"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[":", "日本語のテキスト"]], "ns:key.path", "./x/**/*.jsonhello"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["key_name-1", "trailing.{name} has {count} items", "a..ba..b"]], "key_name-1", "emoji 👍🏽 mixa..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a..b"], ["", "abc"], ["HELLO", "İstanbulhello", "a..b"]], "line1\nline2", "hello"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["abc", "trailing.", "İstanbul"], [], []], "a", "😀"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["trailing.", "a:b:c", "line1\nline2"], ["ΣΊΣΥΦΟΣ", "﻿bom", "ab"], ["hello world", "﻿bom", "日本語のテキスト"]], "Hello World", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["abc"], []], "ahello world", "😀a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["abc"], ["straße", "hello world"]], "a😀b😀c", "a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ns:key.path"], ["abemoji 👍🏽 mix", "😀", "tab\tseparated"], [""]], "key_name-1", "😀"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "Hello World", ""], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hello  padded  "]], "Hello World", "llo Worl"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "s", "src/a/b.ts"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ab"], ["a😀b😀c", "﻿bom"]], "tab\tseparated", ".leading"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["trailing."]], "a..b", "ΣΊΣΥΦΟΣΣΊΣΥΦΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hellohello world", "😀"], ["abc"]], "abc", "line1\nline2"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキスト"]], "日本語のテキスト", "a😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a", "A"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["éa..b", "a.b.c", "a:b:c:"]], "hello world", "Hello Worlda..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a..b"], ["abcemoji 👍🏽 mix"]], "hello world", "trailing.emoji 👍🏽 mix"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "emoji 👍🏽 mix", "hello"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["line1\nline2", "a:b:c"], ["a..bemoji 👍🏽 mix", "src/a/b.ts", "日本語のテキストhello world"]], "emoji 👍🏽 mixİstanbul", "👍🏽 mixİsta"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ns:key.path", ".leading", "./x/**/*.json"], [], [".leading", "日本語のテキスト", "{name} has {count} itemskey_name-1"]], "{name} has {count} items", "NA"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a.leading", "aba.b.c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[".leadingHELLO", "straße", "İstanbul"]], "abkey_name-1", "ab😀"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["  padded  "], [], [".leading", "﻿bom"]], "e", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["é"], ["😀😀", "ns:key.path", ""], ["emoji 👍🏽 mix"]], "a..b", "trailing."], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["./x/**/*.json"]], "a{name} has {count} items", "hello"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["{name} has {count} items", "key_name-1", "Hello World"], ["HELLO{name} has {count} items", "ünïcödé", ".leading"]], "ΣΊΣΥΦΟΣ", "ünïcödékey_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "src/a/b.ts", ":"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["😀", "line1\nline2Hello World"], ["﻿bom", "İstanbul", "hello"]], "hello world", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["  padded  ", "", "a..b"], ["ΣΊΣΥΦΟΣ"]], "straße", "emoji 👍🏽 mix"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "{name} has {count} items", "me} has {count} items"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], ":", ".leading"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["hello", "a..b"], ["  padded  日本語のテキスト"]], ".leading", "a./x/**/*.json"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[".leading", "{name} has {count} items", "abc"], ["a:b:c", "straße"]], "﻿bom", "emoji 👍🏽 mixtrailing."], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキストa:b:c", "a"], [], ["hello", "trailing.", "emoji 👍🏽 mix"]], "﻿bomab", "./x/**/*.jsonemoji 👍🏽 mix"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "", "a..b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "src/a/b.tsa", ":"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["line1\nline2", "./x/**/*.json", "./x/**/*.jsonline1\nline2"]], "a..ba", "src/a/b.tshello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "src/a/b.ts", "abc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "b.ts", "src/a/b.ts"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ns:k", "ns:key.path"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ΣΊΣΥΦΟΣ", ":"], [".leading", "ΣΊΣΥΦΟΣ", "trailing."]], "o", "﻿bom"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["😀", "a"], ["./x/**/*.json"]], "emoji 👍🏽 mix", "emoji 👍🏽 mi"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["Hello World"]], "ΣΊΣΥΦΟΣ", "a..ba😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["trailing.a.b.c"], []], "ΣΊΣΥΦΟΣ", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ns:key.pathé", "emoji 👍🏽 mix"], ["a:b:c", "HELLO", "HELLO"]], "Hello World  padded  ", "tab\tseparated"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ns:key.path", "ns:key.path"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["line1\nline2", "Hello World"]], "a", "{name} has {count} items"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a", "hello world", "Hello World"], ["tab\tseparated", "日本語のテキスト", "src/a/b.tshello"]], "İstanbul", "a..bé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], ".C", "a.b.c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキスト", "emoji 👍🏽 mix", "HELLOé"], [".leading", "./x/**/*.json", "ns:key.path"], ["a:b:c", "ab"]], "abc", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["src/a/b.ts", ":", "ns:key.path"]], "﻿bom", "  padded  "], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "eadingkey_", ".leadingkey_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "Hello Worldab", "LO WO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ünïcödé", "ΣΊΣΥΦΟΣ", "abc"], [":", ""], ["hello world"]], "t", "src/a/b.ts"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a😀b😀c", "straßeline1\nline2"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a", "trailing."], ["日本語のテキスト"], ["ab"]], "BUL", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "src/a/b.ts", "a:b:ca:b:c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], []], "é", "﻿bom"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], []], "😀", "a😀b😀c"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["line1\nline2hello world", "hello"], [":"], ["trailing.", "ünïcödé"]], "a😀b😀c", "ab"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["a:b:c"], ["  padded  ", "a..b", "ab"], ["ünïcödé"]], "src/a/b.ts", "Hello World"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["😀ΣΊΣΥΦΟΣ", "./x/**/*.jsona..b"], ["tab\tseparated"], ["a.b.c", "src/a/b.ts", "tab\tseparated"]], "key_name-1", "EY_NAME-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["line1\nline2", "  padded  ", "abc"]], "a:b:c", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["日本語のテキストtrailing."], ["HELLO./x/**/*.json"]], "ns:key.pathtrailing.", "hello world"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["a", "line1\nline2", "ab"]], "😀", "src/a/b.ts"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["İstanbul"]], "a:b:c", "tab\tseparatedabc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["trailing.", "😀ünïcödé"]], "a😀b😀c", "key_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ünïcödé﻿bom", "İstanbul", "src/a/b.tsa..b"], []], "HELLO", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["emoji 👍🏽 mix"], ["line1\nline2"]], "İstanbul", "HELLO"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["", "trailing.", "src/a/b.ts"], ["é", "src/a/b.ts", "trailing.trailing."]], "", "日本語のテキスト"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[], ["key_name-1"], ["Hello World", "hello.leading"]], "./x/**/*.json", "key_name-1日本語のテキスト"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["ΣΊΣΥΦΟΣ", "a..b", "a😀b😀c"], []], "a..b", "日本語のテキスト"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "trailing.{name} has {count} items", "aΣΊΣΥΦΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["./x/**/*.json", "ns:key.path", "﻿bom"], [], ["ab"]], ".leading", "key_name-1"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[[]], "ns:key.path", "a"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "héllo wörld", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "👍🏽 thumbs", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "日本語", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "İstanbul", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "straße", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ılık ırmak", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "👨‍👩‍👧 family", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a b", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "ΣΊΣΥΦΟΣ", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a😀b", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "﻿bom", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a²b x½ y①", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "aⅠb Ⅻ", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "a𐐀b 𝐀bc", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "कि ٣٤", "ünïcödé"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "héllo wörld"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "👍🏽 thumbs"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "日本語"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", ""], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "é"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "İstanbul"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "straße"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "ılık ırmak"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "👨‍👩‍👧 family"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "a b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "ΣΊΣΥΦΟΣ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "a😀b"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "﻿bom"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "a²b x½ y①"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "aⅠb Ⅻ"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "a𐐀b 𝐀bc"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[], "é", "कि ٣٤"], "ok": {"$float": "0.0"}}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["LO", "  padded  HELLO", 1000000.0, [["src/a/b.ts.leading"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ", "HELLO", {"$num": "-Infinity"}, [["﻿bom", "key_name-1", "hello world"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["b", "ab", 1000000, [[], [], ["tab\tseparated", "{name} has {count} items", "ünïcödé"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "abtab\tseparated", {"$num": "-0"}, [["é", "ns:key.pathab"], ["emoji 👍🏽 mix", "﻿bom", "emoji 👍🏽 mix"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "line1\nline2", {"$num": "Infinity"}, [["straßestraße"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["emoji 👍🏽 mix", "ünïcödé", 1000000.0, [[], [".leading", "a😀b😀c", "hello world"], ["a:b:c", "a..b", "aé"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["abc", ":", 0, [["ab", "straße"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.c", "line1\nline2", 9007199254740992.0, [[], ["﻿bom", "İstanbulé", "Hello World"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "ns:key.path", -1.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["Hello World./x/**/*.json", "日本語のテキスト", 2147483648.0, [["emoji 👍🏽 mix"], ["İstanbul", "a..b"], ["a:b:c", "ab"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c{name} has {count} items", "{name} has {count} items", 100, [["line1\nline2", "a..bİstanbul", "trailing.line1\nline2"], ["emoji 👍🏽 mix", "./x/**/*.json", "emoji 👍🏽 mix"], ["a:b:c", "hello"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["İstanbul", "u", 0.0, [["ab"], ["a"], ["HELLOa..b", "hello", "  padded  "]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, ":", 1000000.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [".leading", ".leading", 9007199254740992.0, [[], ["a😀b😀c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["./x/**/*.json日本語のテキスト", "﻿bom", -2.5, [["HELLO"], ["./x/**/*.jsona😀b😀c"], ["İstanbul"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.ckey_name-1", ".b.ckey_na", -2.5, [["a..b", "a😀b😀c"], ["straße{name} has {count} items"], ["emoji 👍🏽 mix", ".leadingΣΊΣΥΦΟΣ"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["HELLO", "日本語のテキスト", 2147483648.0, [["İstanbul", "tab\tseparated"], ["hello world", "a.b.c"], ["ünïcödé"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣhello", "hell", 9007199254740992.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "straße", -1, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "İstanbul", 100.0, [["😀", "😀tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["line1\nl", "line1\nline2", 10.0, [["hello world"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "a:b:c", -1.0, [["hello", "ab", "straße{name} has {count} items"], [], [".leading", "a", "a:b:c"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "ab", {"$num": "-0"}, [["tab\tseparated", "ΣΊΣΥΦΟΣ", "hello"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "a😀b😀c", {"$num": "NaN"}, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["日本語のテキスト", "straße", 3.0, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["abc", "ab", 10, [["a:b:c"], [], ["a..b", "a.b.c", "hello world"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "hello", {"$num": "NaN"}, [[], [], ["a"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["hello", "{name} has {count} items", 10.0, [[], ["  padded  ", "abcemoji 👍🏽 mix"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["SS", "straße", 1.0, [["😀", "İstanbul😀"], ["😀é", "{name} has {count} items", "😀"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "tab\tseparated.leading", 1000, [[], ["ab"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "İstanbul", -2.5, [[":", "key_name-1", "tab\tseparated"], [], ["İstanbul:"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["é", "😀", 0.0, [[], ["  padded  ", "a.b.c", "  padded  "], ["trailing."]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.c", "{name} has {count} items﻿bom", {"$num": "-0"}, [["a😀b😀c", "{name} has {count} items"], [], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["emoji 👍🏽 mix", "a:b:c", {"$num": "NaN"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["straße", "ße", 2.0, [["ab", ".leading", "ünïcödéemoji 👍🏽 mix"], [], ["ns:key.path", "{name} has {count} items", "😀"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a", "a", 1000000.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["src/a/b.ts", "trailing.hello world", 42.0, [["ΣΊΣΥΦΟΣ", "trailing."]]], "ok": false}
+{"fn": "phase_overdue", "args": [":", "HELLO", 1000, [["  padded  "]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ne2", "straßeline1\nline2", 0.0, [["a😀b😀c", "hello worldns:key.path", "İstanbul"], ["straße", "İstanbul"], ["Hello World", "line1\nline2", "tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "日本語のテキスト", 1000000.0, [[":a😀b😀c"], ["﻿bom"], ["a..b", ""]]], "ok": false}
+{"fn": "phase_overdue", "args": ["  padded  ", "a:b:cline1\nline2", 2147483648.0, [["İstanbul"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "Hello World", 2, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "  padded  ", {"$num": "Infinity"}, [[":"], [".leading", "﻿bom"]]], "ok": false}
+{"fn": "phase_overdue", "args": [".leading", "hello world", {"$num": "NaN"}, [["İstanbul:", "line1\nline2", "  padded  "], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["{name} has {count} items", "./x/**/*.json", 100.0, [[], ["😀", "emoji 👍🏽 mixHELLO", "İstanbul"], [":", "key_name-1"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["NG", ".leading", 2, [[], ["straße", "İstanbul", "./x/**/*.json"], ["a😀b😀c:", "{name} has {count} items", ""]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "a", 3.0, [["a😀b😀c", ":", "src/a/b.ts"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["./x/**/*.json", "hello world", 3.0, [["emoji 👍🏽 mix"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "line1\nline2", 42.0, [[], ["a..b", "line1\nline2a..b", "Hello World"], ["{name} has {count} items😀", "./x/**/*.json"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ns:key.path日本語のテキスト", "src/a/b.ts", 2147483648, [["Hello World", "line1\nline2", "a😀b😀c"], ["hello world﻿bom", "tab\tseparated", "emoji 👍🏽 mix"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["tanbul", "İstanbul", 42.0, [[], ["trailing.", "ns:key.path", "src/a/b.ts"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "emoji 👍🏽 mix", 1.0, [["a"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["./x/**/*.json", "key_name-1", 1000000.0, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["HELLOstraße", "a.b.c", 9007199254740992.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [".leading", "a😀b😀c", 42.0, [["helloΣΊΣΥΦΟΣ", "{name} has {count} items"], ["trailing.", "﻿bom", "tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ailing.", "trailing.", 0.5, [["ab", "ab", "./x/**/*.json"], ["a..b"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["﻿bom", "a.b.c", -2.5, [["hello", "日本語のテキスト", "İstanbul"]]], "ok": false}
+{"fn": "phase_overdue", "args": [" padd", "  padded  ", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["Hello World", "key_name-1", 10.0, [["tab\tseparated", "Hello World"], ["😀", "abhello", "a:b:c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ünïcödé", "trailing.ΣΊΣΥΦΟΣ", 2.0, [["a..b", ""], ["ünïcödéİstanbul", "tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["İstanbul", "a..b", -2.5, [["./x/**/*.json"], ["./x/**/*.json", "src/a/b.ts﻿bom", "tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "ünïcödé", 42, [["HELLO", "src/a/b.ts"], ["﻿bom"], [".leading", "a..b", "😀ünïcödé"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.c", "emoji 👍🏽 mix", 3.0, [["abc", "ns:key.path"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ns:key.path", "aemoji 👍🏽 mix", 100.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["😀", "😀", 10.0, [["hello world{name} has {count} items"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1é", "", 2147483648, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "", 3.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["İstanbul", "n", 2147483648.0, [["", "{name} has {count} items", "İstanbul"], ["Hello World./x/**/*.json", "a:b:c", "﻿bom"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "", -2.5, []], "ok": false}
+{"fn": "phase_overdue", "args": ["", "ünïcödé", 3, [["straße"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣa", ".leading", 10.0, [["straße"], ["tab\tseparatedünïcödé", "İstanbul", "a:b:c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["E", "key_name-1", 2.0, [["key_name-1", "ΣΊΣΥΦΟΣ"], ["./x/**/*.jsonhello world", "a:b:c", "./x/**/*.jsonhello world"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ", "日本語のテキスト", -1.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ", "line1\nline2", 100, [["ns:key.pathünïcödé", ":"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["", "HELLO", 3.0, [["a..b", "hello", "Hello Worlda😀b😀c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["src/a/b", "src/a/b.ts", 3.0, [["emoji 👍🏽 mix", "﻿bom"], ["tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "a.b.c./x/**/*.json", 42.0, [["./x/**/*.json", "a..b", "ΣΊΣΥΦΟΣ"], ["key_name-1", "﻿boma:b:c", "😀"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["src/a/b.ts", "emoji 👍🏽 mix", 1000000, [["emoji 👍🏽 mix", "ésrc/a/b.ts", "straße"], [""]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟ", "ΣΊΣΥΦΟΣ", -2.5, [["line1\nline2"], ["abns:key.path", "ΣΊΣΥΦΟΣ", ".leading"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["HELLO", "", 1000.0, [["a..bhello", "trailing.﻿bom"], ["a.b.c"], ["./x/**/*.json", "a😀b😀c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["tab\tseparated", "ünïcödéa.b.c", {"$num": "-0"}, [[], ["😀", "src/a/b.tssrc/a/b.ts"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["﻿bom", ".leadingstraße", 10, [[], ["ns:key.path", "  padded  "], ["a..b"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["trailing.", "hello worldtab\tseparated", 9007199254740992.0, [["  padded  a:b:c"], ["key_name-1", "trailing."]]], "ok": false}
+{"fn": "phase_overdue", "args": ["﻿bom{name} has {count} items", "ΣΊΣΥΦΟΣstraße", 2147483648.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, ":", 10.0, [["src/a/b.ts", "{name} has {count} items"], ["é"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["trailing.tab\tseparated", "{name} has {count} items😀", 3, [[], [], ["straße", "src/a/b.ts:", "ab"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["src/a/b.ts", "é", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.c", "line1\nline2a.b.c", 10.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "abc", {"$num": "Infinity"}, [["trailing.", ":"], [], ["a😀b😀c", "a..b"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ", "emoji 👍🏽 mix{name} has {count} items", 2, [["aba", "日本語のテキストünïcödé"], ["", "key_name-1"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "  padded  ", 3.0, [[], ["Hello World", "tab\tseparated", "ns:key.path"], ["Hello World", "ünïcödé"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["{name} has {count} items", "﻿bom", 9007199254740992.0, [["ΣΊΣΥΦΟΣ"], ["Hello World", "hello"], ["😀ab", "é"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["./x/**/*.json", "hello worldhello world", 10.0, [["key_name-1", ":﻿bom"], ["hello world"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "  padded  ", 10, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["b", "abc", 9007199254740992.0, [["a.b.cabc", "a😀b😀c  padded  "]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ünïcödé", "Hello Worldabc", 2.0, [["", "﻿bom"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["lead", ".leadingİstanbul", 0.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["😀", "line1\nline2", 42, []], "ok": false}
+{"fn": "phase_overdue", "args": ["line1\nline2😀", "İstanbul", 3.0, [["İstanbul", "İstanbul"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["line1\nline2", "src/a/b.ts", -1.0, [["tab\tseparated"], ["Hello World", "HELLO"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["emoji 👍🏽 mixİstanbul", " 👍", 42.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["line1\nline2Hello World", "  padded  ", {"$num": "-Infinity"}, [["ünïcödé", "line1\nline2", "key_name-1"], ["ns:key.path", "{name} has {count} items"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "line1\nline2", {"$num": "-Infinity"}, [["a", "a:b:c", "src/a/b.ts"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ﻿bom", "a😀b😀cİstanbul", 2.0, [["trailing."]]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "é", {"$num": "Infinity"}, [[], [":", "a.b.c"]]], "ok": false}
+{"fn": "phase_overdue", "args": [".b", "a..b", 1000000, [["HELLO", "Hello World", "src/a/b.ts"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.c", "{name} has {count} items", {"$num": "-Infinity"}, [["HELLO"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["straße", "key_name-1", {"$num": "NaN"}, [[], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ", "😀", {"$num": "-0"}, [[".leading", "hello", "line1\nline2a😀b😀c"], ["a:b:c😀"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "./x/**/*.json", 42, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "{name} has {count} items", 1.0, [["a"], [".leading", "hello", "Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "src/a/b.tsabc", -1.0, [["a"], ["﻿bomsrc/a/b.ts"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["Hello World", "trailing.", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["{name} has {count} items  padded  ", "a.b.c", 1000, [["ab", "a..b", "tab\tseparated"], ["  padded  "], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "İstanbul", {"$num": "-0"}, [["trailing.", ".leading"], [], ["hello", "İstanbul"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "HELLO", {"$num": "NaN"}, [[], [], ["a:b:c", "Hello Worldtrailing.", "a😀b😀c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["rated", "emoji 👍🏽 mixtab\tseparated", 2147483648.0, [["ünïcödé", "emoji 👍🏽 mix", "日本語のテキスト"], [".leading"], ["straße", "a:b:c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ns:key.path", "日本語のテキスト", 0, [[":", "", "a"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a.b.ca:b:c", ":", -2.5, [["line1\nline2"], ["emoji 👍🏽 mix", "ab"], ["a.b.c", "éline1\nline2"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "İstanbul", {"$num": "NaN"}, [["line1\nline2", "Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "trailing.hello", -1.0, [[], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "emoji 👍🏽 mix", {"$num": "NaN"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["é", "hello worldline1\nline2", 9007199254740992.0, [[], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "a.b.cünïcödé", 2.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "trailing.", 9007199254740992.0, [["tab\tseparated", ""]]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "-", 42, [["日本語のテキスト"], ["trailing.hello"], ["tab\tseparated"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "helloHello World", 9007199254740992.0, [["ns:key.path"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["HELLO", "a.b.c", {"$num": "NaN"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["  padded  ", "日本語のテキスト", 3.0, [["a😀b😀c", "日本語のテキスト", "  padded  abc"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "src/a/b.ts", 9007199254740992.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["moji 👍🏽 mi", "emoji 👍🏽 mix", 3.0, [["src/a/b.ts"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, ":", 2147483648.0, [["ab"], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "ame", 10.0, [["abcsrc/a/b.ts", "é"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["line1\nline2ünïcödé", "1\nline2ünïcöd", {"$num": "Infinity"}, [[], ["hello", "{name} has {count} items"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "HELLOtrailing.", 100.0, [[".leading", "a..b"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["s", "src/a/b.ts", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["hello", "日本語のテキスト", {"$num": "Infinity"}, [[], ["a:b:c", "😀", "日本語のテキスト"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["  padded  ", ":", 1000000, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "Hello World", 1000000.0, [["ünïcödé"], ["İstanbul", "emoji 👍🏽 mix", "hello"], ["Hello World", "straßea:b:c", "a..b"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["{name} has {count} items", "ms", 1000.0, [["src/a/b.ts", "a:b:ca:b:c", "😀hello"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "trailing.trailing.", 1.0, [["😀", "key_name-1ns:key.path", "a:b:c"], ["﻿bom", "straße", "tab\tseparated"], ["src/a/b.ts", "a..b", "ns:key.path"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "a..b", {"$num": "Infinity"}, [["{name} has {count} items"], ["tab\tseparated", ":"], [".leading"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "ΣΊΣΥΦΟΣ", 10.0, [[], ["./x/**/*.json", "ns:key.path", "HELLO"], ["😀"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ns:key.path", "src/a/b.ts", 0.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["trailing.", "a:b:c", 10.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "ns:key.path", 10, []], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "ΣΊΣΥΦΟΣ", 2.0, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["straße", "straße./x/**/*.json", 9007199254740992.0, [["ΣΊΣΥΦΟΣ", "😀", "😀"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": [".", "a.b.c", 9007199254740992.0, [["a:b:c", "trailing.", "ünïcödé"], [], ["aba..b", "emoji 👍🏽 mix", "a.b.ckey_name-1"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "Hello World", 0, [["src/a/b.tsHello World", "a:b:ca", "İstanbul"], ["İstanbulİstanbul"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["日本語のテキスト", "İstanbul", 100.0, [["tab\tseparatedns:key.path", "a:b:c:", "emoji 👍🏽 mix"], ["a.b.c"], ["﻿bom", "a😀b😀c"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["straße", "./x/**/*.jsonline1\nline2", 10.0, [[], [".leading"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["", ".leading", 2147483648.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["asrc/a/b.ts", "hello", {"$num": "-Infinity"}, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ns:key.patha😀b😀c", "ünïcödé", 1.0, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["HELLO", "emoji 👍🏽 mix", 2147483648.0, [["hello world", "src/a/b.ts"], ["ΣΊΣΥΦΟΣ", "{name} has {count} items"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a..bns:key.path", "﻿boma..b", 42.0, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["😀", "😀", 1, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "abctab\tseparated", -1.0, [["ns:key.path", "straße.leading", "a.b.c"], ["hello", "{name} has {count} itemshello"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["İstanbul", ":emoji 👍🏽 mix", 3.0, [["emoji 👍🏽 mix", "a:b:c"], ["hello"], ["﻿bom"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["OM", "﻿bom", 1000000.0, [["HELLO", "日本語のテキスト", "😀"], [], []]], "ok": false}
+{"fn": "phase_overdue", "args": ["é", "ΣΊΣΥΦΟΣ", 1, []], "ok": false}
+{"fn": "phase_overdue", "args": ["a..b", "hello", {"$num": "NaN"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["hello world", "  padded  ", 100.0, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["straße", "{name} has {count} items", 1000000.0, [["src/a/b.ts", "a.b.c"], [], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, ".leading", 1000, [["abc", "line1\nline2ns:key.path"], ["hello", "é"], ["é", "a"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["Hello Worldns:key.path", "h", 100.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "é", 3.0, [["./x/**/*.json", "ab"], [], ["  padded  a..b"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ünïcödé", "src/a/b.ts", -2.5, [[], ["tab\tseparated", "ékey_name-1"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", -2.5, []], "ok": false}
+{"fn": "phase_overdue", "args": ["./x/**/*.json", "src/a/b.ts", -1.0, [["İstanbul", "a😀b😀c", "hello world"], ["İstanbul", "{name} has {count} itemsa😀b😀c"], ["trailing.", "line1\nline2straße"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "HELLOa:b:c", 2.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["ünïcödé", "hello worldé", -1.0, [["a😀b😀c./x/**/*.json", "😀", ""], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["日本語のテキスト", "a:b:c", 1, [[":"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "  padded  ", {"$num": "-0"}, [["ns:key.path", "helloΣΊΣΥΦΟΣ"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["﻿bom", "  padded  ", 42.0, [[], [":", "a😀b😀c"], ["ns:key.path./x/**/*.json", "😀", "hello"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["emoji 👍🏽 mix", "ns:key.path", {"$num": "NaN"}, [["ab", "ab"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["abc", "Hello World", -1, [["line1\nline2"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "ab", 1.0, [["a", "hello world"], ["ns:key.path", "HELLO", ".leading"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a..b", "😀", 42.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "src/a/b.ts", 42.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["ünïcödé", "key_name-1", 9007199254740992.0, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "{name} has {count} items", {"$num": "-Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "line1\nline2", 1.0, [["abtrailing."]]], "ok": false}
+{"fn": "phase_overdue", "args": ["日本語のテキスト", "😀{name} has {count} items", 1000000.0, [["ab"], ["{name} has {count} items", "ΣΊΣΥΦΟΣ"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, ":", 0.5, [["{name} has {count} items", "abc", "abc"], []]], "ok": false}
+{"fn": "phase_overdue", "args": [":", "  padded  ", 9007199254740992.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["  padded  .leading", "abc", {"$num": "-Infinity"}, [["tab\tseparated", "{name} has {count} items", "ns:key.path"], ["😀"], ["{name} has {count} items", "ab"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "ab", 0.5, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["😀", "😀", {"$num": "-0"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["key_name-1", "ns:key.path😀", 10.0, [["src/a/b.ts", "ab"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ÜNÏ", "ünïcödé", 0.5, [[]]], "ok": false}
+{"fn": "phase_overdue", "args": ["tab\tseparatedHELLO", "hello world", 100.0, [["trailing."], []]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "", -2.5, []], "ok": false}
+{"fn": "phase_overdue", "args": ["😀", "😀", 100.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["😀", "Hello World", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "phase_overdue", "args": ["src/a/b.ts", "  padded  ", 10.0, [["line1\nline2a..b", "ΣΊΣΥΦΟΣ"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["HELLOHELLO", "ΣΊΣΥΦΟΣ", 9007199254740992.0, [["é", "ns:key.path"], ["﻿bom"], ["line1\nline2", ":abc"]]], "ok": false}
+{"fn": "phase_overdue", "args": [{"$undefined": true}, "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["héllo wörld", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["👍🏽 thumbs", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["日本語", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["é", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["İstanbul", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["straße", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ılık ırmak", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["👨‍👩‍👧 family", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a b", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["ΣΊΣΥΦΟΣ", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["﻿bom", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a²b x½ y①", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["aⅠb Ⅻ", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a𐐀b 𝐀bc", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["कि ٣٤", "emoji 👍🏽 mix", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "héllo wörld", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "👍🏽 thumbs", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "日本語", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "é", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "İstanbul", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "straße", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "ılık ırmak", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "👨‍👩‍👧 family", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "a b", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "ΣΊΣΥΦΟΣ", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "a😀b", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "﻿bom", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "a²b x½ y①", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "aⅠb Ⅻ", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "a𐐀b 𝐀bc", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "कि ٣٤", {"$num": "Infinity"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", -7.5, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 0.1, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 0.30000000000000004, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 1e+21, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 1e-07, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 5e-324, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 1.7976931348623157e+308, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", 9007199254740992.0, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", {"$num": "-0"}, [["﻿bom", "a:b:c"], ["Hello World"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["a😀b😀c", "emoji 👍🏽 mix", {"$num": "Infinity"}, []], "ok": false}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:54.868204+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:54.868204+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:54.871549+00:00", "event": "campaign-pause", "reason": "another campaign goes first"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[]], "ok": null}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.173887+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.224557+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.259077+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:39:55.303107+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.306391+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}], "2026-11-30T01:39:55.310239+00:00"], "ok": []}
+{"fn": "answered_waits", "args": [[], "a1"], "ok": []}
+{"fn": "phase_overdue", "args": ["2026-11-29T23:39:55.306434+00:00", "2026-11-30T01:39:55.310239+00:00", 5400.0, []], "ok": true}
+{"fn": "covered_seconds", "args": [[], "2026-11-29T23:39:55.306434+00:00", "2026-11-30T01:39:55.310239+00:00"], "ok": {"$float": "0.0"}}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.303107+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.306391+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.310635+00:00", "event": "hang", "item": "phase-running|a1|prepare|", "count": 1, "directive": "retry"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.303107+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.306391+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.310635+00:00", "event": "hang", "item": "phase-running|a1|prepare|", "count": 1, "directive": "retry"}, {"utc": "2026-11-30T01:39:55.313906+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-29T23:29:55.306434+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-29T23:29:55.306434+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-29T23:29:55.306434+00:00", "event": "hang", "item": "phase-running|a1|prepare|", "count": 1, "directive": "retry"}, {"utc": "2026-11-29T23:49:55.306434+00:00", "event": "campaign-pause", "reason": "step aside"}, {"utc": "2026-11-30T01:19:55.306434+00:00", "event": "campaign-resume", "reason": "come back", "paused_seconds": 0.004}], "2026-11-30T01:39:55.321355+00:00"], "ok": [["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]]}
+{"fn": "phase_overdue", "args": ["2026-11-29T23:39:55.306434+00:00", "2026-11-30T01:39:55.321355+00:00", 5400.0, [["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]]], "ok": false}
+{"fn": "covered_seconds", "args": [[["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]], "2026-11-29T23:39:55.306434+00:00", "2026-11-30T01:39:55.321355+00:00"], "ok": {"$float": "5400.0"}}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-29T23:29:55.306434+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-29T23:29:55.306434+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-29T23:29:55.306434+00:00", "event": "hang", "item": "phase-running|a1|prepare|", "count": 1, "directive": "retry"}, {"utc": "2026-11-29T23:49:55.306434+00:00", "event": "campaign-pause", "reason": "step aside"}, {"utc": "2026-11-30T01:19:55.306434+00:00", "event": "campaign-resume", "reason": "come back", "paused_seconds": 0.004}], "2026-11-30T01:39:55.324880+00:00"], "ok": [["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]]}
+{"fn": "phase_overdue", "args": ["2026-11-29T22:38:55.306434+00:00", "2026-11-30T01:39:55.324880+00:00", 5400.0, [["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]]], "ok": true}
+{"fn": "covered_seconds", "args": [[["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]], "2026-11-29T22:38:55.306434+00:00", "2026-11-30T01:39:55.324880+00:00"], "ok": {"$float": "5400.0"}}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-29T23:29:55.306434+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-29T23:29:55.306434+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-29T23:29:55.306434+00:00", "event": "hang", "item": "phase-running|a1|prepare|", "count": 1, "directive": "retry"}, {"utc": "2026-11-29T23:49:55.306434+00:00", "event": "campaign-pause", "reason": "step aside"}, {"utc": "2026-11-29T23:59:55.306434+00:00", "event": "hitl", "id": "h1", "kind": "decision", "question": "Choose a path", "cell": "a1"}, {"utc": "2026-11-30T00:29:55.306434+00:00", "event": "hitl-answer", "id": "h1", "ref": "plan.md", "allow": false}, {"utc": "2026-11-30T01:19:55.306434+00:00", "event": "campaign-resume", "reason": "come back", "paused_seconds": 0.004}, {"utc": "2026-11-30T01:39:55.325262+00:00", "event": "hang", "item": "phase-running|a1|prepare|", "count": 1, "directive": "retry"}], "2026-11-30T01:39:55.335290+00:00"], "ok": [["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"]]}
+{"fn": "answered_waits", "args": [[{"utc": "2026-11-29T23:59:55.306434+00:00", "event": "hitl", "id": "h1", "kind": "decision", "question": "Choose a path", "cell": "a1", "answer": {"utc": "2026-11-30T00:29:55.306434+00:00", "event": "hitl-answer", "id": "h1", "ref": "plan.md", "allow": false}}], "a1"], "ok": [["2026-11-29T23:59:55.306434+00:00", "2026-11-30T00:29:55.306434+00:00"]]}
+{"fn": "phase_overdue", "args": ["2026-11-29T22:38:55.306434+00:00", "2026-11-30T01:39:55.335290+00:00", 5400.0, [["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"], ["2026-11-29T23:59:55.306434+00:00", "2026-11-30T00:29:55.306434+00:00"]]], "ok": true}
+{"fn": "covered_seconds", "args": [[["2026-11-29T23:49:55.306434+00:00", "2026-11-30T01:19:55.306434+00:00"], ["2026-11-29T23:59:55.306434+00:00", "2026-11-30T00:29:55.306434+00:00"]], "2026-11-29T22:38:55.306434+00:00", "2026-11-30T01:39:55.335290+00:00"], "ok": {"$float": "5400.0"}}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:39:55.353836+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.357696+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}], "2026-11-30T01:39:55.361287+00:00"], "ok": []}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:39:55.357584+00:00", "2026-11-30T01:39:55.361287+00:00", 5400.0, []], "ok": false}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.353836+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.357696+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.353836+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.357696+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.364872+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:39:55.353836+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.357696+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.364872+00:00", "event": "campaign-pause", "reason": "step aside"}, {"utc": "2026-11-30T01:39:55.374121+00:00", "event": "campaign-resume", "reason": "come back", "paused_seconds": 0.009}], "2026-11-30T01:39:55.377858+00:00"], "ok": [["2026-11-30T01:39:55.364872+00:00", "2026-11-30T01:39:55.374121+00:00"]]}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:39:55.357584+00:00", "2026-11-30T01:39:55.377858+00:00", 5400.0, [["2026-11-30T01:39:55.364872+00:00", "2026-11-30T01:39:55.374121+00:00"]]], "ok": false}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.537046+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.537046+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.540313+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.588052+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.588052+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.591321+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.619513+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.619513+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.622729+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.640965+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.640965+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.644340+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.793517+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.796841+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.793517+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.796841+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.800899+00:00", "event": "campaign-pause", "reason": "step aside"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.793517+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.796841+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.800899+00:00", "event": "campaign-pause", "reason": "step aside"}, {"utc": "2026-11-30T01:39:55.806763+00:00", "event": "campaign-resume", "reason": "come back", "paused_seconds": 0.006}, {"utc": "2026-11-30T01:39:55.811653+00:00", "event": "phase-close", "cell": "a1", "phase": "prepare", "ok": true, "log": "logs/a1-prepare-1.log"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:39:55.793517+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.796841+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-30T01:39:55.800899+00:00", "event": "campaign-pause", "reason": "step aside"}, {"utc": "2026-11-30T01:39:55.806763+00:00", "event": "campaign-resume", "reason": "come back", "paused_seconds": 0.006}, {"utc": "2026-11-30T01:39:55.811653+00:00", "event": "phase-close", "cell": "a1", "phase": "prepare", "ok": true, "log": "logs/a1-prepare-1.log"}, {"utc": "2026-11-30T01:39:55.814878+00:00", "event": "campaign-pause", "reason": "step aside again"}]], "ok": "paused"}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:39:55.965699+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.968974+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-29T22:54:55.976027+00:00", "event": "hitl", "id": "h1", "kind": "decision", "question": "Choose a path", "cell": "a1"}, {"utc": "2026-11-30T01:14:55.976027+00:00", "event": "hitl-answer", "id": "h1", "ref": "plan.md", "allow": false}], "2026-11-30T01:39:55.979663+00:00"], "ok": []}
+{"fn": "answered_waits", "args": [[{"utc": "2026-11-29T22:54:55.976027+00:00", "event": "hitl", "id": "h1", "kind": "decision", "question": "Choose a path", "cell": "a1", "answer": {"utc": "2026-11-30T01:14:55.976027+00:00", "event": "hitl-answer", "id": "h1", "ref": "plan.md", "allow": false}}], "a1"], "ok": [["2026-11-29T22:54:55.976027+00:00", "2026-11-30T01:14:55.976027+00:00"]]}
+{"fn": "phase_overdue", "args": ["2026-11-29T22:34:55.976027+00:00", "2026-11-30T01:39:55.979663+00:00", 3600.0, [["2026-11-29T22:54:55.976027+00:00", "2026-11-30T01:14:55.976027+00:00"]]], "ok": false}
+{"fn": "covered_seconds", "args": [[["2026-11-29T22:54:55.976027+00:00", "2026-11-30T01:14:55.976027+00:00"]], "2026-11-29T22:34:55.976027+00:00", "2026-11-30T01:39:55.979663+00:00"], "ok": {"$float": "8400.0"}}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:39:55.965699+00:00", "event": "campaign-open", "cells": [{"cell": "a1", "group": "g-a"}, {"cell": "a2", "group": "g-a"}, {"cell": "b1", "group": "g-b"}], "groups": ["g-a", "g-b"], "briefing": {"on_phase": true, "every_hours": null}, "briefing_source": "default"}, {"utc": "2026-11-30T01:39:55.968974+00:00", "event": "phase-start", "cell": "a1", "phase": "prepare", "attempt": 1}, {"utc": "2026-11-29T22:54:55.976027+00:00", "event": "hitl", "id": "h1", "kind": "decision", "question": "Choose a path", "cell": "a1"}, {"utc": "2026-11-30T01:14:55.976027+00:00", "event": "hitl-answer", "id": "h1", "ref": "plan.md", "allow": false}], "2026-11-30T01:39:55.983229+00:00"], "ok": []}
+{"fn": "phase_overdue", "args": ["2026-11-29T21:39:55.976027+00:00", "2026-11-30T01:39:55.983229+00:00", 3600.0, [["2026-11-29T22:54:55.976027+00:00", "2026-11-30T01:14:55.976027+00:00"]]], "ok": true}
+{"fn": "covered_seconds", "args": [[["2026-11-29T22:54:55.976027+00:00", "2026-11-30T01:14:55.976027+00:00"]], "2026-11-29T21:39:55.976027+00:00", "2026-11-30T01:39:55.983229+00:00"], "ok": {"$float": "8400.0"}}
+{"fn": "campaign_state", "args": [[]], "ok": null}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "campaign-pause"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "campaign-resume"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "campaign-open"}, {"utc": "2026-11-30T01:01:00+00:00", "event": "campaign-pause"}, {"utc": "2026-11-30T01:02:00+00:00", "event": "phase-start"}]], "ok": "paused"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "campaign-open"}, {"utc": "2026-11-30T01:01:00+00:00", "event": 7}, {"utc": "2026-11-30T01:02:00+00:00"}]], "ok": "open"}
+{"fn": "campaign_state", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "campaign-open"}, {"utc": "2026-11-30T01:01:00+00:00", "event": ["campaign-pause"]}]], "ok": "open"}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "campaign-open"}, {"utc": "2026-11-30T01:10:00+00:00", "event": "campaign-pause"}], "2026-11-30T03:00:00+00:00"], "ok": [["2026-11-30T01:10:00+00:00", "2026-11-30T03:00:00+00:00"]]}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:10:00+00:00", "event": "campaign-pause"}], "not a time"], "ok": [["2026-11-30T01:10:00+00:00", "not a time"]]}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:10:00+00:00", "event": "campaign-pause"}, {"utc": "nope", "event": "campaign-pause"}, {"utc": "2026-11-30T01:30:00+00:00", "event": "campaign-resume"}], "2026-11-30T02:00:00+00:00"], "ok": []}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:10:00+00:00", "event": "campaign-pause"}, {"utc": "2026-11-30T01:20:00+00:00", "event": "campaign-pause"}, {"utc": "2026-11-30T01:30:00+00:00", "event": "campaign-resume"}], "2026-11-30T02:00:00+00:00"], "ok": [["2026-11-30T01:20:00+00:00", "2026-11-30T01:30:00+00:00"]]}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:10:00+00:00", "event": "campaign-pause"}, {"utc": "bad", "event": "campaign-resume"}, {"utc": "2026-11-30T01:40:00+00:00", "event": "campaign-resume"}], "2026-11-30T02:00:00+00:00"], "ok": []}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T01:05:00+00:00", "event": "campaign-resume"}, {"utc": "2026-11-30T01:10:00+00:00", "event": "campaign-pause"}, {"utc": "2026-11-30T01:20:00+00:00", "event": "campaign-resume"}, {"utc": "2026-11-30T01:30:00+00:00", "event": "campaign-pause"}], "2026-11-30T01:50:00+00:00"], "ok": [["2026-11-30T01:10:00+00:00", "2026-11-30T01:20:00+00:00"], ["2026-11-30T01:30:00+00:00", "2026-11-30T01:50:00+00:00"]]}
+{"fn": "pause_spans", "args": [[{"event": "campaign-pause", "utc": 17}, {"utc": "2026-11-30T01:00:00", "event": "campaign-pause"}], "2026-11-30T02:00:00+00:00"], "ok": []}
+{"fn": "pause_spans", "args": [[{"utc": "2026-11-30T10:00:00+09:00", "event": "campaign-pause"}, {"utc": "2026-11-30T01:30:00Z", "event": "campaign-resume"}], "2026-11-30T02:00:00+00:00"], "ok": [["2026-11-30T10:00:00+09:00", "2026-11-30T01:30:00Z"]]}
+{"fn": "answered_waits", "args": [[{"utc": "2026-11-30T01:00:00+00:00", "event": "hitl", "id": "h1", "cell": "a1", "answer": {"utc": "2026-11-30T01:10:00+00:00", "event": "hitl-answer", "id": "h1"}}, {"utc": "2026-11-30T01:01:00+00:00", "event": "hitl", "id": "h2", "cell": "a1", "answer": null}, {"utc": "2026-11-30T01:02:00+00:00", "event": "hitl", "id": "h3", "cell": "a2", "answer": {"utc": "2026-11-30T01:12:00+00:00", "event": "hitl-answer", "id": "h3"}}, {"utc": "later", "event": "hitl", "id": "h4", "cell": "a1", "answer": {"utc": "2026-11-30T01:13:00+00:00", "event": "hitl-answer", "id": "h4"}}, {"utc": "2026-11-30T01:04:00+00:00", "event": "hitl", "id": "h5", "cell": "a1", "answer": {"event": "hitl-answer", "id": "h5"}}, {"utc": "2026-11-30T01:05:00+00:00", "event": "hitl", "id": "h6", "cell": "a1", "answer": "yes"}, {"utc": "2026-11-30T01:06:00+00:00", "event": "hitl", "id": "h7", "answer": {"utc": "2026-11-30T01:16:00+00:00", "event": "hitl-answer", "id": "h7"}}, {"utc": "2026-11-30T10:07:00+09:00", "event": "hitl", "id": "h8", "cell": "a1", "answer": {"utc": "2026-11-30T01:20:00Z", "event": "hitl-answer", "id": "h8"}}], "a1"], "ok": [["2026-11-30T01:00:00+00:00", "2026-11-30T01:10:00+00:00"], ["2026-11-30T10:07:00+09:00", "2026-11-30T01:20:00Z"]]}
+{"fn": "answered_waits", "args": [[], "a1"], "ok": []}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00", "2026-11-30T01:40:00+00:00"], ["2026-11-30T01:30:00+00:00", "2026-11-30T02:00:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "3000.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00", "2026-11-30T02:40:00+00:00"], ["2026-11-30T01:20:00+00:00", "2026-11-30T01:30:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "5400.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T00:30:00+00:00", "2026-11-30T01:10:00+00:00"], ["2026-11-30T02:50:00+00:00", "2026-11-30T03:30:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "1200.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T03:10:00+00:00", "2026-11-30T03:30:00+00:00"], ["2026-11-30T00:10:00+00:00", "2026-11-30T00:50:00+00:00"], ["2026-11-30T01:40:00+00:00", "2026-11-30T01:20:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00", "2026-11-30T01:20:00+00:00"], ["2026-11-30T01:20:00+00:00", "2026-11-30T01:30:00+00:00"], ["2026-11-30T01:10:00+00:00", "2026-11-30T01:15:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "1200.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T10:10:00+09:00", "2026-11-30T01:40:00Z"], ["x", "2026-11-30T01:50:00+00:00"], ["2026-11-30T02:00:00+00:00", null]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "1800.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00", "2026-11-30T01:20:00+00:00"]], "nope", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00", "2026-11-30T01:20:00+00:00"]], "2026-11-30T01:00:00+00:00", "nope"], "ok": {"$float": "0.0"}}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:00:00.000001+00:00", "2026-11-30T01:00:00.000002+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T01:01:00+00:00"], "ok": 1e-06}
+{"fn": "covered_seconds", "args": [[["1970-01-01T00:00:00+00:00", "2255-06-05T23:47:34.740993+00:00"]], "1970-01-01T00:00:00+00:00", "2255-06-05T23:47:34.740993+00:00"], "ok": 9007199254.740993}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "error": "ValueError: not enough values to unpack (expected 2, got 1)"}
+{"fn": "covered_seconds", "args": [[["2026-11-30T01:10:00+00:00", "2026-11-30T01:20:00+00:00", "2026-11-30T01:30:00+00:00"]], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "error": "ValueError: too many values to unpack (expected 2)"}
+{"fn": "covered_seconds", "args": [[], "2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00"], "ok": {"$float": "0.0"}}
+{"fn": "phase_overdue", "args": [null, "2026-11-30T03:00:00+00:00", 5400.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["nope", "2026-11-30T03:00:00+00:00", 5400.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "nope", 5400.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T02:30:00+00:00", 5400.0, [["x"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00", 5400.0, [["x"]]], "error": "ValueError: not enough values to unpack (expected 2, got 1)"}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00", 5400.0, [["2026-11-30T01:10:00+00:00", "2026-11-30T03:00:00+00:00"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T03:00:00+00:00", 5400.0, []], "ok": true}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T04:01:00+00:00", 5400.0, [["2026-11-30T02:11:00+00:00", "2026-11-30T03:41:00+00:00"], ["2026-11-30T02:21:00+00:00", "2026-11-30T02:51:00+00:00"]]], "ok": true}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T03:30:00+00:00", 5400, [["2026-11-30T01:10:00+00:00", "2026-11-30T01:20:00+00:00"]]], "ok": true}
+{"fn": "phase_overdue", "args": ["2026-11-30T01:00:00+00:00", "2026-11-30T01:00:00+00:00", -1.0, []], "ok": true}
+{"fn": "phase_overdue", "args": ["2026-11-30T02:00:00+00:00", "2026-11-30T01:00:00+00:00", 0.0, []], "ok": false}
+{"fn": "phase_overdue", "args": ["2026-11-30T10:00:00+09:00", "2026-11-30T03:00:00Z", 5400.0, [["2026-11-30T10:30:00+09:00", "2026-11-30T02:30:00Z"]]], "ok": false}
+{"fn": "phase_overdue", "args": ["1970-01-01T00:00:00+00:00", "2255-06-05T23:47:34.740993+00:00", 9007199254.740992, []], "ok": true}

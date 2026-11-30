@@ -6,7 +6,9 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use common::{clean_command, pluck, s, utc_iso_hours_ago, Sandbox, PM};
+use common::{
+    clean_command, now_us, pluck, s, utc_iso_hours_ago, utc_iso_minutes_before, Sandbox, PM,
+};
 use serde_json::{json, Value};
 
 /// `pm` with the given arguments and stdin, stdout captured; no `--executor`.
@@ -151,6 +153,51 @@ fn hook_background_tasks_not_counted() {
         .unwrap()
         .contains("phase retry a1 prepare"));
     assert_eq!(pluck(&sb.events("hang"), "directive"), json!(["retry"]));
+}
+
+#[test]
+fn hook_excludes_answered_cell_wait_from_phase_budget() {
+    let sb = Sandbox::with(json!({"phase_minutes": 60}), true, &[]);
+    sb.ok(&["phase", "start", "a1", "prepare"]);
+    let question = sb.ok(&[
+        "hitl",
+        "open",
+        "--cell",
+        "a1",
+        "--kind",
+        "decision",
+        "--question",
+        "Choose a path",
+    ]);
+    let id = question["id"].as_str().expect("a hand-over id").to_string();
+    sb.ok(&["hitl", "answer", &id, "--ref", "plan.md"]);
+    let moment = now_us();
+    let path = sb
+        .inst
+        .join("cells")
+        .join("a1")
+        .join("phases")
+        .join("prepare.status.json");
+    let mut state = Sandbox::read(&path);
+    state["started"] = json!(utc_iso_minutes_before(moment, 185));
+    Sandbox::write(&path, &state);
+    sb.edit_journey(|event| {
+        if event.get("id") == Some(&question["id"]) {
+            let minutes_ago = if event["event"] == "hitl" { 165 } else { 25 };
+            event["utc"] = json!(utc_iso_minutes_before(moment, minutes_ago));
+        }
+    });
+    let tasks = json!({"background_tasks": [{"id": "t1", "type": "shell", "status": "running"}]});
+    assert_eq!(sb.hook_with("s1", "claude", tasks.clone()), None);
+    assert_eq!(sb.events("hang"), Vec::<Value>::new());
+
+    state["started"] = json!(utc_iso_minutes_before(moment, 240));
+    Sandbox::write(&path, &state);
+    let result = sb.hook_with("s1", "claude", tasks).expect("a block");
+    assert!(result["reason"]
+        .as_str()
+        .unwrap()
+        .contains("phase retry a1 prepare"));
 }
 
 #[test]

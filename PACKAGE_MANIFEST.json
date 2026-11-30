@@ -1,7 +1,7 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
@@ -9,7 +9,7 @@
     ".cache",
     "target"
   ],
-  "file_count": 70,
+  "file_count": 79,
   "files": [
     {
       "path": ".gitattributes",
@@ -38,22 +38,22 @@
     },
     {
       "path": "PORTING.md",
-      "bytes": 61556,
+      "bytes": 73926,
       "mode": "0644"
     },
     {
       "path": "README.md",
-      "bytes": 17590,
+      "bytes": 18463,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 10740,
+      "bytes": 12387,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 28435,
+      "bytes": 32239,
       "mode": "0644"
     },
     {
@@ -173,12 +173,12 @@
     },
     {
       "path": "references/hooks.md",
-      "bytes": 4286,
+      "bytes": 4411,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 10123,
+      "bytes": 10704,
       "mode": "0644"
     },
     {
@@ -208,7 +208,7 @@
     },
     {
       "path": "src/campaign.rs",
-      "bytes": 28220,
+      "bytes": 30213,
       "mode": "0644"
     },
     {
@@ -218,12 +218,12 @@
     },
     {
       "path": "src/cli.rs",
-      "bytes": 20013,
+      "bytes": 20574,
       "mode": "0644"
     },
     {
       "path": "src/commands.rs",
-      "bytes": 67019,
+      "bytes": 76087,
       "mode": "0644"
     },
     {
@@ -232,8 +232,13 @@
       "mode": "0644"
     },
     {
+      "path": "src/flow.rs",
+      "bytes": 11754,
+      "mode": "0644"
+    },
+    {
       "path": "src/hook.rs",
-      "bytes": 11430,
+      "bytes": 12254,
       "mode": "0644"
     },
     {
@@ -253,7 +258,7 @@
     },
     {
       "path": "src/lib.rs",
-      "bytes": 2381,
+      "bytes": 2455,
       "mode": "0644"
     },
     {
@@ -263,7 +268,7 @@
     },
     {
       "path": "src/lint/control.rs",
-      "bytes": 32336,
+      "bytes": 32708,
       "mode": "0644"
     },
     {
@@ -273,12 +278,12 @@
     },
     {
       "path": "src/lint/mod.rs",
-      "bytes": 11903,
+      "bytes": 13166,
       "mode": "0644"
     },
     {
       "path": "src/lint/rules.rs",
-      "bytes": 40734,
+      "bytes": 41296,
       "mode": "0644"
     },
     {
@@ -297,6 +302,11 @@
       "mode": "0644"
     },
     {
+      "path": "src/pause.rs",
+      "bytes": 7600,
+      "mode": "0644"
+    },
+    {
       "path": "src/printable.rs",
       "bytes": 17825,
       "mode": "0644"
@@ -308,7 +318,7 @@
     },
     {
       "path": "src/py.rs",
-      "bytes": 33323,
+      "bytes": 33446,
       "mode": "0644"
     },
     {
@@ -323,7 +333,7 @@
     },
     {
       "path": "src/status.rs",
-      "bytes": 22396,
+      "bytes": 24877,
       "mode": "0644"
     },
     {
@@ -333,7 +343,7 @@
     },
     {
       "path": "tests/common/mod.rs",
-      "bytes": 21413,
+      "bytes": 25134,
       "mode": "0644"
     },
     {
@@ -342,13 +352,48 @@
       "mode": "0644"
     },
     {
+      "path": "tests/fixtures/flow_cases.jsonl",
+      "bytes": 423311,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/fixtures/pause_cases.jsonl",
+      "bytes": 162214,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/flow_cases.rs",
+      "bytes": 3610,
+      "mode": "0644"
+    },
+    {
       "path": "tests/hook.rs",
-      "bytes": 8024,
+      "bytes": 9643,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/lint.rs",
+      "bytes": 825,
       "mode": "0644"
     },
     {
       "path": "tests/package.rs",
       "bytes": 11479,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/pause.rs",
+      "bytes": 14267,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/pause_cases.rs",
+      "bytes": 4654,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/placement.rs",
+      "bytes": 3569,
       "mode": "0644"
     },
     {
@@ -358,7 +403,7 @@
     },
     {
       "path": "tests/transitions.rs",
-      "bytes": 22894,
+      "bytes": 26971,
       "mode": "0644"
     }
   ]

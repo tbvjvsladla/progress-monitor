@@ -44,8 +44,8 @@ fn temp_base() -> LintResult<PathBuf> {
                 Ok(mut file) => {
                     let written = std::io::Write::write_all(&mut file, b"blat");
                     drop(file);
-                    let _ = fs::remove_file(&probe);
-                    if written.is_ok() {
+                    let removed = fs::remove_file(&probe);
+                    if written.is_ok() && removed.is_ok() {
                         return Ok(dir.clone());
                     }
                     break;
@@ -806,6 +806,18 @@ pub fn negative_control(template_dir: &Path) -> LintResult<(Report, Vec<String>)
     let clean_root = base.join("clean");
     io(&clean_root, fs::create_dir(&clean_root))?;
     let clean = build_valid_instance(template_dir, &clean_root)?;
+    let job_cache = clean
+        .join("cells")
+        .join("beta")
+        .join("delegate")
+        .join("1")
+        .join("tmp")
+        .join("cache");
+    io(&job_cache, fs::create_dir_all(&job_cache))?;
+    write_text(
+        &job_cache.join("foreign.md"),
+        &(jsonio::compact(&json!({"observed": PLACEHOLDER})) + "\n"),
+    )?;
     let found = check(&clean, &clean_root, false)?;
     if !found.is_empty() {
         problems.push(format!(

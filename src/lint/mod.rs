@@ -270,19 +270,27 @@ pub fn sorted_entries(dir: &Path) -> LintResult<Vec<PathBuf>> {
 }
 
 /// Every file below `root` as relative parts, hidden ones included. Folders reached
-/// through a symbolic link are not entered; a linked file counts. Sorted part by part,
+/// through a symbolic link are not entered; a linked file counts. `skip(parent, name)`
+/// names the folders not to enter, by the parts of the folder holding them and their
+/// own name; nothing below such a folder is read. In top-down walk order: a folder's
+/// own files come before what its subfolders hold, and names on one level are sorted,
 /// so `a/x` comes before `a-b/x`.
-pub fn files_below(root: &Path) -> LintResult<Vec<Vec<String>>> {
+pub fn files_below(
+    root: &Path,
+    skip: impl Fn(&[String], &str) -> bool,
+) -> LintResult<Vec<Vec<String>>> {
     let mut found = Vec::new();
     let mut pending = vec![(root.to_path_buf(), Vec::<String>::new())];
     while let Some((dir, parts)) = pending.pop() {
         for entry in fs::read_dir(&dir).map_err(|e| LintError::io(&dir, &e))? {
             let entry = entry.map_err(|e| LintError::io(&dir, &e))?;
             let path = entry.path();
-            let mut rel = parts.clone();
-            rel.push(py_text(&entry.file_name()));
+            let name = py_text(&entry.file_name());
             let real_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if real_dir {
+            let enter = real_dir && !skip(&parts, &name);
+            let mut rel = parts.clone();
+            rel.push(name);
+            if enter {
                 pending.push((path.clone(), rel.clone()));
             }
             if is_file(&path) {
@@ -294,9 +302,13 @@ pub fn files_below(root: &Path) -> LintResult<Vec<Vec<String>>> {
     Ok(found)
 }
 
+/// Top-down walk order of two file paths: at the first part that differs, a file of
+/// that folder comes before anything inside one of its subfolders; otherwise the names
+/// decide.
 fn compare_parts(a: &[String], b: &[String]) -> Ordering {
-    for (x, y) in a.iter().zip(b) {
-        match py_order(x, y) {
+    for (depth, (x, y)) in a.iter().zip(b).enumerate() {
+        let inside = |parts: &[String]| depth + 1 < parts.len();
+        match inside(a).cmp(&inside(b)).then_with(|| py_order(x, y)) {
             Ordering::Equal => {}
             other => return other,
         }
@@ -356,5 +368,22 @@ mod tests {
         ];
         v.sort_by(|a, b| compare_parts(a, b));
         assert_eq!(v[0][0], "a");
+    }
+
+    #[test]
+    fn own_files_come_before_subfolders() {
+        let parts = |path: &str| path.split('/').map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            compare_parts(&parts("a/z.md"), &parts("a/b/x.md")),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_parts(&parts("journey.jsonl"), &parts("cells/a1/cell.md")),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_parts(&parts("cells/b1/cell.md"), &parts("cells/a1/cell.md")),
+            Ordering::Greater
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 > **여러 세션에 걸쳐 오래 도는 개선 작업(Long Time E2E)을, 꼭 필요한 검증만 한 번씩 돌리며 멈추지 않고 이어 가게 하는 캠페인 운영 스킬입니다.**
 >
-> 배포 버전 **2.2.0** · 브랜치 `logic-rust` · Rust(cargo, 설치 때 빌드) · Git · Claude Code와 Codex 프로젝트 스킬용 전체 폴더 패키지
+> 배포 버전 **2.3.0** · 브랜치 `logic-rust` · Rust(cargo, 설치 때 빌드) · Git · Claude Code와 Codex 프로젝트 스킬용 전체 폴더 패키지
 
 ## 해결하려는 문제: 하루를 넘기는 작업은 대화 기억으로 이어 갈 수 없습니다
 
@@ -33,7 +33,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 |---|---|---|
 | `.claude/skills/progress-monitor/` (또는 `.agents/skills/`) | 운영 규칙(`SKILL.md`, `references/`), 실행기 `target/release/pm`, 형식 검사 `target/release/check_campaign`(설치 때 빌드) | 추적 |
 | `campaigns/README.md`, `campaigns/_template/` | 파일 구조와 형식의 정본, 인스턴스 뼈대 | 추적 |
-| `campaigns/<camp-id>/`, `campaigns/ACTIVE` | 실제로 도는 캠페인과 활성 표시 | 로컬(권장) |
+| `campaigns/<camp-id>/`, `campaigns/ACTIVE` | 실제로 도는 캠페인과 활성 표시(일시정지하면 `ACTIVE`를 지웁니다) | 로컬(권장) |
 | `.claude/settings.local.json`, `.codex/hooks.json` | 종료 훅 | 로컬 |
 
 ## 이 패키지가 옮겨 주는 세 가지 자산
@@ -81,7 +81,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 
 준비물은 Rust(cargo)와 Git입니다. Linux에서 검사했고 macOS는 검사하지 않았습니다(잠금에 `flock`을 씁니다). 없으면 차단 사유를 보고하고 자동 설치하지 않습니다.
 
-이전 판(1.x)은 `logic-py` 브랜치에 있습니다. 판 사이의 대응과 의도한 차이는 `PORTING.md`에 있습니다.
+이전 판(1.x)은 `logic-py` 브랜치에 있습니다. 이 판 2.3.0의 기능은 1.x판 1.2.0과 같습니다(캠페인 일시정지·재개 `pause`·`resume`, 사람의 답을 기다린 구간과 일시정지 구간을 뺀 단계 시간 예산, 답을 기다리는 cell이 있어도 같은 묶음의 다른 cell 단계는 계속, 재개 때 새 선행 조건을 기다리는 `blocked_by`, 묶음의 `provides`와 cell의 `requires`로 보는 환경 배치, lint의 위임 작업 폴더 건너뛰기). 판 사이의 대응과 의도한 차이는 `PORTING.md`에 있습니다.
 
 **폴더 전체가 한 단위입니다.** `SKILL.md`만 복사하면 실행기와 뼈대가 빠집니다. 같은 이름의 스킬이 이미 있으면 덮어쓰지 말고 차이를 먼저 검토하세요.
 
@@ -91,7 +91,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 (
   set -euo pipefail
   SOURCE="/absolute/path/to/progress-monitor"   # 이 저장소를 받은 폴더(git clone)
-  VERSION="v2.2.0"
+  VERSION="v2.3.0"
   PROJECT="/absolute/path/to/project"           # 설치할 프로젝트 루트
   DEST="$PROJECT/.claude/skills/progress-monitor"
 
@@ -100,7 +100,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
   git -C "$SOURCE" archive "$VERSION" | tar -x -C "$DEST"
   (cd "$DEST" && cargo build --release --locked)                   # 실행 파일 빌드
   "$DEST/target/release/package_manifest" --check "$DEST" \
-    --against "$SOURCE" --ref "$VERSION"                           # MANIFEST OK (…, same bytes as v2.2.0)
+    --against "$SOURCE" --ref "$VERSION"                           # MANIFEST OK (…, same bytes as v2.3.0)
 )
 ```
 
@@ -135,9 +135,9 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 ## 캠페인 한 번 돌리기
 
 1. 1계층 문서를 준비합니다. 최소한 **plan**(목표, 범위, 수용 기준, 검사, 상한, 처음의 cell과 묶음)과 **checklist**(수용 항목과 검사)가 있어야 합니다. 이름과 위치는 프로젝트가 정합니다. 프로젝트에 이런 규칙이 없으면 `references/contract.md`를 최소 규칙으로 씁니다.
-2. `campaigns/_template`을 `campaigns/<camp-id>/`로 복사하고 `<<FILL>>`을 plan대로 채웁니다. `campaigns/ACTIVE`에 인스턴스 이름을 적습니다.
+2. `campaigns/_template`을 `campaigns/<camp-id>/`로 복사하고 `<<FILL>>`을 plan대로 채웁니다. `campaigns/ACTIVE`에 인스턴스 이름을 적습니다. 다른 캠페인이 이미 활성이고 그 캠페인을 닫지 않고 이 캠페인을 먼저 하려면, 사용자의 결정으로 그 캠페인을 `pause --reason <사유>`로 일시정지합니다. 나중에 `resume <camp-id> --reason <사유>`로 다시 이어 갑니다.
 3. 에이전트에게 "progress-monitor로 캠페인을 열어줘"라고 요청합니다. 에이전트는 브리핑 설정 두 가지를 묻고 `open`을 부른 뒤, `status`의 할 일을 위에서부터 합니다.
-4. 끝나면 마지막 전체 검증의 결과가 checklist에 통합 검증으로 적힙니다. **수용은 사람이 합니다.** 실행기와 lint는 수용을 판정하지 않습니다.
+4. 끝나면 마지막 전체 검증의 결과가 checklist에 통합 검증으로 적힙니다. **수용은 사람이 합니다.** 실행기와 lint는 수용을 판정하지 않습니다. 일시정지한 캠페인은 재개한 뒤 끝냅니다.
 
 움직이는 예를 보려면 `assets/examples/`의 합성 캠페인을 보세요. cell 둘, 묶음 하나, 마지막 전체 검증 하나로 된 작은 예제이며, `target/release/smoke_install`이 빈 임시 프로젝트에 설치해 끝까지 돌립니다.
 
@@ -148,7 +148,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 | 무리 | 명령 |
 |---|---|
 | 설치 | `init [--harness claude\|codex\|both] [--apply]` |
-| 열기와 보기 | `open`, `status`, `metrics`, `brief` |
+| 열기와 보기 | `open`, `pause --reason`, `resume <camp-id> --reason`, `status`, `metrics`, `brief` |
 | 단계 | `phase start\|close\|retry <cell> <phase>` |
 | 검증 | `gate run <group>`, `gate reopen`, `final run`, `check invalidate`, `check run` |
 | 방향 조정 | `cell add\|cancel\|move\|reopen\|stop\|resume\|close`, `explore open\|close` |

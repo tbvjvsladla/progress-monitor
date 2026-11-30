@@ -606,18 +606,23 @@ pub fn as_list(value: &Value) -> Res<&Vec<Value>> {
     })
 }
 
+/// `for item in value`: a list's items, a dict's keys, a string's characters.
+pub fn iterate(value: &Value) -> Res<Vec<Value>> {
+    match value {
+        Value::Array(items) => Ok(items.clone()),
+        Value::Object(map) => Ok(map.keys().cloned().map(Value::String).collect()),
+        Value::String(text) => Ok(text.chars().map(|c| Value::String(c.into())).collect()),
+        other => Err(PmError::Internal(format!(
+            "TypeError: '{}' object is not iterable",
+            type_name(other)
+        ))),
+    }
+}
+
 /// `value or []` as a list of values.
 pub fn list_or_empty(value: Option<&Value>) -> Res<Vec<Value>> {
     match value {
-        Some(v) if truthy(v) => match v {
-            Value::Array(items) => Ok(items.clone()),
-            Value::String(s) => Ok(s.chars().map(|c| Value::from(c.to_string())).collect()),
-            Value::Object(m) => Ok(m.keys().map(|k| Value::from(k.clone())).collect()),
-            other => Err(PmError::Internal(format!(
-                "TypeError: '{}' object is not iterable",
-                type_name(other)
-            ))),
-        },
+        Some(v) if truthy(v) => iterate(v),
         _ => Ok(Vec::new()),
     }
 }

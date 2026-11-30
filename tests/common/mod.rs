@@ -11,8 +11,9 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -60,12 +61,27 @@ fn make_temp_dir() -> PathBuf {
     path
 }
 
+/// The current UTC time in microseconds since the epoch.
+pub fn now_us() -> i128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after 1970")
+        .as_micros() as i128
+}
+
 /// The current UTC time minus `hours`, in ISO 8601 with microseconds and `+00:00`.
 pub fn utc_iso_hours_ago(hours: u64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock after 1970");
-    let micros_total = now.as_micros() as i128 - (hours as i128) * 3_600_000_000;
+    utc_iso(now_us() - (hours as i128) * 3_600_000_000)
+}
+
+/// `minutes` before `moment_us`, in ISO 8601 with microseconds and `+00:00`.
+pub fn utc_iso_minutes_before(moment_us: i128, minutes: i64) -> String {
+    utc_iso(moment_us - i128::from(minutes) * 60_000_000)
+}
+
+/// Microseconds since the epoch in ISO 8601 with microseconds and `+00:00`. Every
+/// text has the same width, so texts sort in time order.
+pub fn utc_iso(micros_total: i128) -> String {
     let secs = micros_total.div_euclid(1_000_000) as i64;
     let micros = micros_total.rem_euclid(1_000_000) as i64;
     let days = secs.div_euclid(86_400);
@@ -511,6 +527,34 @@ impl Sandbox {
         self.events_of(None)
     }
 
+    /// Rewrite the journey: `change` sees each event in order.
+    pub fn edit_journey(&self, mut change: impl FnMut(&mut Value)) {
+        let mut events = self.all_events();
+        events.iter_mut().for_each(&mut change);
+        self.write_journey(&events);
+    }
+
+    /// Move the events `minutes_ago` gives a number for to that many minutes before
+    /// `moment_us`, and keep the journey in time order (a stable sort).
+    pub fn retime(&self, moment_us: i128, minutes_ago: impl Fn(&Value) -> Option<i64>) {
+        let mut events = self.all_events();
+        for event in &mut events {
+            if let Some(minutes) = minutes_ago(event) {
+                event["utc"] = json!(utc_iso_minutes_before(moment_us, minutes));
+            }
+        }
+        events.sort_by(|a, b| a["utc"].as_str().cmp(&b["utc"].as_str()));
+        self.write_journey(&events);
+    }
+
+    fn write_journey(&self, events: &[Value]) {
+        let text: String = events
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap() + "\n")
+            .collect();
+        fs::write(self.inst.join("journey.jsonl"), text).unwrap();
+    }
+
     pub fn monitor(&self) -> Value {
         Self::read(&self.inst.join("monitor.json"))
     }
@@ -556,7 +600,13 @@ impl Sandbox {
             .collect()
     }
 
-    pub fn assert_lint(&self) {
+    /// The lint of the instance passes; its report.
+    pub fn assert_lint(&self) -> Value {
+        self.assert_lint_code(0)
+    }
+
+    /// The lint of the instance ends with `code`; its report.
+    pub fn assert_lint_code(&self, code: i32) -> Value {
         assert!(Path::new(LINT).is_file(), "lint binary is missing: {LINT}");
         let done = clean_command(LINT)
             .arg(&self.inst)
@@ -564,12 +614,10 @@ impl Sandbox {
             .arg(&self.tmp)
             .output()
             .expect("run check_campaign");
-        assert_eq!(
-            done.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&done.stdout)
-        );
+        let stdout = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(done.status.code(), Some(code), "{stdout}");
+        serde_json::from_str(&stdout)
+            .unwrap_or_else(|e| panic!("lint output is not JSON ({e}): {stdout}"))
     }
 
     pub fn spec(&self, name: &str, group: &str, extra: Value) -> String {
@@ -596,6 +644,70 @@ impl Sandbox {
                     "clean": clean}),
         );
         s(&path)
+    }
+}
+
+/// `shutil.copytree`: a copy of a folder of folders and regular files.
+pub fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap_or_else(|e| panic!("create {}: {e}", to.display()));
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A `sleep 60` child, killed and waited for when dropped: a live process another
+/// executor could be running a gate in.
+pub struct Sleeper(Child);
+
+impl Sleeper {
+    pub fn start() -> Self {
+        Sleeper(
+            Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("spawn sleep"),
+        )
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A permission mode set on a path, the old mode put back when dropped. Declare it after
+/// the [`Sandbox`] so it drops first and the sandbox can still be removed.
+pub struct ModeGuard {
+    path: PathBuf,
+    old: u32,
+}
+
+impl ModeGuard {
+    pub fn set(path: &Path, mode: u32) -> Self {
+        let old = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        ModeGuard {
+            path: path.to_path_buf(),
+            old,
+        }
+    }
+}
+
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.old));
     }
 }
 

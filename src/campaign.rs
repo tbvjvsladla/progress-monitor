@@ -12,6 +12,7 @@ use crate::error::{PmError, Res};
 use crate::jsonio::{compact, digest, read_json, write_json};
 use crate::lock::{self, LockGuard};
 use crate::paths::{join, Paths};
+use crate::pause::{campaign_state, json_list};
 use crate::proc::{git, node_name, probe};
 use crate::py::{
     as_list, as_obj, as_obj_mut, contains, eq_str, is_digits, is_int, is_plain_name, list_or_empty,
@@ -42,6 +43,68 @@ pub fn default_monitor() -> Obj {
         Value::Object(map) => map,
         _ => Obj::new(),
     }
+}
+
+/// The command prefix printed in guidance, with --campaigns when it is not the default.
+pub fn pm_prefix(paths: &Paths, base: &Path) -> String {
+    let pm = paths.pm_command();
+    let default = crate::paths::resolve(&paths.repo.join("campaigns")).ok();
+    if default.as_deref() == Some(base) {
+        return pm;
+    }
+    format!("{pm} --campaigns {}", paths.shown(base))
+}
+
+/// The journey's events in order; lines that are not JSON objects are skipped.
+pub fn read_events(path: &Path) -> Res<Vec<Obj>> {
+    let mut found = Vec::new();
+    if path.is_file() {
+        let raw = fs::read(path).map_err(|e| PmError::os(&e))?;
+        let text = String::from_utf8(raw).map_err(|e| {
+            PmError::Internal(format!(
+                "UnicodeDecodeError: {}",
+                crate::py::decode_error(&e)
+            ))
+        })?;
+        for line in splitlines(&text) {
+            if let Some(Value::Object(event)) = crate::jsonio::parse_or_skip(line)? {
+                found.push(event);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Instances in this campaigns folder whose last campaign-level event is a pause, by name.
+pub fn paused_instances(base: &Path) -> Res<Vec<String>> {
+    if !base.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(base).map_err(|e| PmError::os(&e))? {
+        entries.push(entry.map_err(|e| PmError::os(&e))?.path());
+    }
+    entries.sort();
+    let mut paused = Vec::new();
+    for dir in entries {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !dir.is_dir() || !is_plain_name(name) {
+            continue;
+        }
+        let events = json_list(&read_events(&dir.join("journey.jsonl"))?);
+        if campaign_state(&events)? == Some("paused") {
+            paused.push(name.to_string());
+        }
+    }
+    Ok(paused)
+}
+
+/// Why an event was not appended: the operating system refused the write, or something else.
+pub enum EmitError {
+    Os(std::io::Error),
+    Other(PmError),
 }
 
 /// The input fingerprint of a check (rule 1).
@@ -75,8 +138,18 @@ impl Campaign {
     pub fn open(base: &Path, executor: &str, paths: &Paths) -> Res<Campaign> {
         let active = base.join("ACTIVE");
         if !active.is_file() {
+            let paused = paused_instances(base)?;
+            let hint = if paused.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; paused: {} (resume one: {} resume <name> --reason <why>)",
+                    paused.join(", "),
+                    pm_prefix(paths, base)
+                )
+            };
             return Err(PmError::usage(format!(
-                "{}: no active campaign",
+                "{}: no active campaign{hint}",
                 active.display()
             )));
         }
@@ -169,12 +242,7 @@ impl Campaign {
 
     /// The command prefix printed in guidance, with --campaigns when it is not the default.
     pub fn pm_prefix(&self) -> String {
-        let pm = self.paths.pm_command();
-        let default = crate::paths::resolve(&self.paths.repo.join("campaigns")).ok();
-        if default.as_deref() == Some(self.base.as_path()) {
-            return pm;
-        }
-        format!("{pm} --campaigns {}", self.paths.shown(&self.base))
+        pm_prefix(&self.paths, &self.base)
     }
 
     pub fn save_decl(&self) -> Res<()> {
@@ -372,23 +440,7 @@ impl Campaign {
     // -- journey
     pub fn events(&mut self) -> Res<&mut Vec<Obj>> {
         if self.events_cache.is_none() {
-            let mut found = Vec::new();
-            let path = self.dir.join("journey.jsonl");
-            if path.is_file() {
-                let raw = fs::read(&path).map_err(|e| PmError::os(&e))?;
-                let text = String::from_utf8(raw).map_err(|e| {
-                    PmError::Internal(format!(
-                        "UnicodeDecodeError: {}",
-                        crate::py::decode_error(&e)
-                    ))
-                })?;
-                for line in splitlines(&text) {
-                    if let Some(Value::Object(event)) = crate::jsonio::parse_or_skip(line)? {
-                        found.push(event);
-                    }
-                }
-            }
-            self.events_cache = Some(found);
+            self.events_cache = Some(read_events(&self.dir.join("journey.jsonl"))?);
         }
         Ok(self.events_cache.as_mut().expect("filled above"))
     }
@@ -404,8 +456,16 @@ impl Campaign {
 
     /// Append one journey event; its time never goes back before the last event's.
     pub fn emit(&mut self, name: &str, fields: Vec<(&str, Value)>) -> Res<Obj> {
+        self.try_emit(name, fields).map_err(|e| match e {
+            EmitError::Os(err) => PmError::os(&err),
+            EmitError::Other(err) => err,
+        })
+    }
+
+    /// [`Campaign::emit`], telling a write the operating system refused from other failures.
+    pub fn try_emit(&mut self, name: &str, fields: Vec<(&str, Value)>) -> Result<Obj, EmitError> {
         let path = self.dir.join("journey.jsonl");
-        let events = self.events()?;
+        let events = self.events().map_err(EmitError::Other)?;
         let mut moment = now();
         let last: Option<Moment> = events
             .last()
@@ -428,10 +488,10 @@ impl Campaign {
             .append(true)
             .create(true)
             .open(&path)
-            .map_err(|e| PmError::os(&e))?;
-        let line = crate::jsonio::encode(&(compact(&Value::Object(event.clone())) + "\n"))?;
-        file.write_all(line.as_bytes())
-            .map_err(|e| PmError::os(&e))?;
+            .map_err(EmitError::Os)?;
+        let line = crate::jsonio::encode(&(compact(&Value::Object(event.clone())) + "\n"))
+            .map_err(EmitError::Other)?;
+        file.write_all(line.as_bytes()).map_err(EmitError::Os)?;
         events.push(event.clone());
         Ok(event)
     }

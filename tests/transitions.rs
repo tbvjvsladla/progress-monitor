@@ -3,10 +3,23 @@
 mod common;
 
 use std::ffi::CString;
+use std::fs;
 use std::process::Command;
 
 use common::{pluck, s, Sandbox};
-use serde_json::json;
+use serde_json::{json, Value};
+
+/// The cell's entry in `status`.
+fn status_cell(sb: &Sandbox, name: &str) -> Value {
+    let status = sb.ok(&["status"]);
+    status["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["cell"] == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("no cell {name} in status"))
+}
 
 #[test]
 fn needs_cross_group_requires_gate() {
@@ -42,6 +55,90 @@ fn gate_requires_members_done() {
     );
     assert_eq!(sb.all_receipts(), Vec::<serde_json::Value>::new());
     assert_eq!(sb.ok(&["status"])["groups"][0]["gate"], "pending");
+}
+
+#[test]
+fn running_change_waits_for_a_newly_declared_dependency() {
+    let sb = Sandbox::new();
+    sb.ok(&["phase", "start", "a2", "prepare"]);
+    sb.ok(&["phase", "close", "a2", "prepare"]);
+    sb.ok(&["phase", "start", "a2", "change"]);
+    sb.set_cell("a2", json!({"needs": ["a1"]}));
+
+    let a2 = status_cell(&sb, "a2");
+    assert_eq!(
+        a2["phases"]["change"]["blocked_by"],
+        json!(["needs a1: its change is not done"])
+    );
+    let status = sb.ok(&["status"]);
+    let actionable = status["actionable"].as_array().unwrap();
+    assert!(!actionable.iter().any(|item| item["cell"] == "a2"));
+    assert_eq!(
+        sb.no(&["phase", "close", "a2", "change"])["refused"],
+        "conditions-unmet"
+    );
+    let phase = sb.phase("a2", "change"); // refused before the proof ran
+    assert_eq!(
+        (
+            &phase["state"],
+            &phase["attempt"],
+            &phase["proof"]["source"]
+        ),
+        (&json!("running"), &json!(1), &Value::Null)
+    );
+    let logs: Vec<String> = fs::read_dir(sb.inst.join("logs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("a2-change-"))
+        .collect();
+    assert_eq!(logs, Vec::<String>::new());
+    assert_eq!(
+        sb.no(&["phase", "retry", "a2", "change"])["refused"],
+        "conditions-unmet"
+    );
+
+    sb.finish(&["a1"]);
+    sb.ok(&["phase", "close", "a2", "change"]);
+    assert_eq!(sb.phase("a2", "change")["attempt"], 1);
+}
+
+#[test]
+fn needs_left_null_or_naming_the_cell_itself() {
+    let sb = Sandbox::new();
+    sb.edit_decl(|d| {
+        let groups = d["groups"].as_array_mut().unwrap();
+        let g_b = groups.iter_mut().find(|g| g["group"] == "g-b").unwrap();
+        g_b["provides"] = json!(["multi"]);
+    });
+    sb.set_cell("a1", json!({"needs": null, "requires": ["multi"]})); // a hand-edited declaration
+    sb.ok(&[
+        "cell",
+        "move",
+        "a1",
+        "g-b",
+        "--reason",
+        "multi exists only from g-b",
+    ]);
+    sb.ok(&["phase", "start", "a1", "prepare"]);
+    sb.ok(&["phase", "close", "a1", "prepare"]);
+    sb.ok(&["phase", "start", "a1", "change"]);
+    let a1 = status_cell(&sb, "a1");
+    assert!(a1["phases"]["change"].get("blocked_by").is_none());
+    sb.ok(&["phase", "close", "a1", "change"]);
+
+    sb.ok(&["phase", "start", "a2", "prepare"]);
+    sb.ok(&["phase", "close", "a2", "prepare"]);
+    sb.ok(&["phase", "start", "a2", "change"]);
+    sb.set_cell("a2", json!({"needs": ["a2"]})); // its own prepare stays done
+    let a2 = status_cell(&sb, "a2");
+    assert_eq!(
+        a2["phases"]["change"]["blocked_by"],
+        json!(["needs a2: its change is not done"])
+    );
+    assert_eq!(
+        sb.no(&["phase", "close", "a2", "change"])["problems"],
+        json!(["needs a2: its change is not done"])
+    );
 }
 
 #[test]
@@ -438,6 +535,7 @@ fn regroup_keeps_counts() {
 #[test]
 fn waiting_cell_does_not_block_others() {
     let sb = Sandbox::new();
+    sb.ok(&["phase", "start", "a2", "prepare"]);
     let asked = sb.ok(&[
         "hitl",
         "open",
@@ -449,6 +547,23 @@ fn waiting_cell_does_not_block_others() {
         "which way?",
     ]);
     assert_eq!(sb.cell("a1")["state"], "waiting");
+    let actions = |sb: &Sandbox| -> Vec<(Value, Value)> {
+        let status = sb.ok(&["status"]);
+        let items = status["actionable"].as_array().unwrap();
+        items
+            .iter()
+            .map(|item| (item["kind"].clone(), item["cell"].clone()))
+            .collect()
+    };
+    let now = actions(&sb);
+    assert!(now.contains(&(json!("phase-running"), json!("a2"))));
+    assert!(!now.contains(&(json!("phase-start"), json!("a1"))));
+    sb.ok(&["phase", "close", "a2", "prepare"]);
+    assert!(actions(&sb).contains(&(json!("phase-start"), json!("a2"))));
+    let refused = sb.no(&["gate", "run", "g-a"]);
+    assert_eq!(refused["refused"], "members-not-done");
+    let problems = refused["problems"].as_array().unwrap();
+    assert!(problems.contains(&json!("a1 is waiting")));
     sb.finish(&["b1"]);
     sb.ok(&["gate", "run", "g-b"]);
     assert_eq!(

@@ -87,6 +87,7 @@ enum Special {
     None,
     StopHook,
     Init,
+    Resume,
 }
 
 struct Leaf {
@@ -126,6 +127,14 @@ static LEAVES: &[Leaf] = &[
         ],
         c::cmd_open,
     ),
+    leaf(&["pause"], &[], &[required("--reason")], c::cmd_pause),
+    Leaf {
+        path: &["resume"],
+        positionals: &["instance"],
+        options: &[required("--reason")],
+        handler: None,
+        special: Special::Resume,
+    },
     leaf(&["status"], &[], &[], crate::status_cmd),
     leaf(&["metrics"], &[], &[], crate::metrics_cmd),
     leaf(&["brief"], &[], &[value("--done")], c::cmd_brief),
@@ -276,6 +285,7 @@ Usage: pm [--campaigns <dir>] [--executor <who>] <command> ...
 
 Commands:
   open [--briefing-on-phase true|false] [--briefing-every-hours H]
+  pause --reason <why> | resume <name> --reason <why>
   status | metrics | brief [--done <path>] | event <json>
   phase start|close|retry <cell> <phase>
   gate run <group> [--force <check> --reason <why>] | gate reopen <group> --reason <why>
@@ -659,11 +669,16 @@ pub fn main(argv: &[String]) -> i32 {
             let shown: Obj = result.into_iter().filter(|(_, v)| !v.is_null()).collect();
             return print_json(&shown, code);
         }
-        Special::None => {}
+        Special::None | Special::Resume => {}
     }
-    let handler = parsed.leaf.handler.expect("every plain leaf has a handler");
-    let outcome = Campaign::open(&base, &executor, &paths)
-        .and_then(|mut camp| handler(&mut camp, &parsed.args));
+    let outcome = if parsed.leaf.special == Special::Resume {
+        // resume runs before ACTIVE names its campaign, so it opens that campaign itself
+        c::cmd_resume(&base, &executor, &paths, &parsed.args)
+    } else {
+        let handler = parsed.leaf.handler.expect("every plain leaf has a handler");
+        Campaign::open(&base, &executor, &paths)
+            .and_then(|mut camp| handler(&mut camp, &parsed.args))
+    };
     let (result, code) = match outcome {
         Ok(r) => (r, 0),
         Err(e) => error_payload(e),

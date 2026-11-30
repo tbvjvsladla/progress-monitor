@@ -4,13 +4,14 @@ use serde_json::Value;
 
 use crate::campaign::Campaign;
 use crate::checks::gate_blockers;
-use crate::commands::{final_settled, start_problems};
+use crate::commands::{final_settled, phase_problems};
 use crate::error::{PmError, Res};
+use crate::flow::{held_groups, misplaced};
 use crate::jsonio::read_json;
 use crate::proc::git;
 use crate::py::{
     as_obj, eq_str, float_value, list_or_empty, need, num, obj, opt_truthy, py_eq, py_str, round3,
-    truthy, Num, Obj,
+    same_or_eq, truthy, type_name, Num, Obj,
 };
 use crate::time::{now, parse_time};
 use crate::FINAL;
@@ -137,28 +138,40 @@ impl Items {
     }
 }
 
+/// `", ".join(items)`: every item must be a text.
+fn joined(items: &[Value]) -> Res<String> {
+    let mut texts = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            Value::String(text) => texts.push(text.as_str()),
+            other => {
+                return Err(PmError::Internal(format!(
+                    "TypeError: sequence item {i}: expected str instance, {} found",
+                    type_name(other)
+                )))
+            }
+        }
+    }
+    Ok(texts.join(", "))
+}
+
 /// What the main agent can do without a person, in the order the skill gives.
 pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
     let mut items = Items { list: Vec::new() };
     let pm = camp.pm_prefix();
-    let mut held: Vec<(String, bool)> = Vec::new();
+    let mut gates = Obj::new();
     for name in camp.group_names()? {
-        let state = camp.group_state(&name)?;
-        held.push((
-            name,
-            state == crate::GROUP_STOPPED || state == crate::GROUP_WAITING,
-        ));
+        let state = camp.gate_state(&name)?;
+        gates.insert(name, state);
     }
-    let is_held = |g: &str| {
-        held.iter()
-            .rev()
-            .find(|(n, _)| n == g)
-            .is_some_and(|(_, h)| *h)
-    };
+    let decl = Value::Object(camp.decl.clone());
+    let held = held_groups(&decl, &Value::Object(gates))?;
+    let held_in = |groups: &[Value], group: &Value| groups.iter().any(|g| same_or_eq(g, group));
+    let gate_held = |group: &str| held_in(&held.gates, &Value::from(group));
     let phases = camp.phases();
     let mut cells = Vec::new();
     for c in camp.cells()? {
-        if eq_str(c.get("state"), "open") && !is_held(&py_str(need(&c, "group")?)) {
+        if eq_str(c.get("state"), "open") && !held_in(&held.members, need(&c, "group")?) {
             cells.push(c);
         }
     }
@@ -174,11 +187,34 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
     }
     let state_is = |data: &Obj, s: &str| eq_str(data.get("state"), s);
 
+    for c in &cells {
+        let missing = misplaced(&decl, c)?;
+        if !missing.is_empty() {
+            let (name, group) = (py_str(&c["cell"]), py_str(need(c, "group")?));
+            items.add(
+                0,
+                "misplaced",
+                format!(
+                    "cell {name}는 묶음 {group}까지 없는 환경({})을 요구한다. 다시 시도하지 말고 \
+                     그 환경이 생기는 묶음으로 옮기거나 사람에게 넘긴다",
+                    joined(&missing)?
+                ),
+                format!(
+                    "{pm} cell move {name} <묶음> --reason <이유> 또는 \
+                     {pm} hitl open --cell {name} --kind placement --question <물음>"
+                ),
+                vec![
+                    ("cell", Value::from(name.as_str())),
+                    ("missing", Value::Array(missing)),
+                ],
+            );
+        }
+    }
     for (c, datas) in cells.iter().zip(&table) {
         let name = py_str(&c["cell"]);
         for (phase, data) in phases.iter().zip(datas) {
             need(data, "state")?;
-            if state_is(data, "running") {
+            if state_is(data, "running") && phase_problems(camp, c, phase)?.is_empty() {
                 items.add(
                     1,
                     "phase-running",
@@ -202,7 +238,7 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
     }
     let groups = camp.group_names()?;
     for name in &groups {
-        if !is_held(name)
+        if !gate_held(name)
             && eq_str(Some(&camp.gate_state(name)?), "pending")
             && gate_blockers(camp, name)?.is_empty()
         {
@@ -254,7 +290,7 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
         }
     }
     for name in &groups {
-        if !is_held(name)
+        if !gate_held(name)
             && eq_str(Some(&camp.gate_state(name)?), "failed")
             && !camp.members(name)?.is_empty()
         {
@@ -270,7 +306,7 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
     for (c, datas) in cells.iter().zip(&table) {
         let name = py_str(&c["cell"]);
         for (phase, data) in phases.iter().zip(datas) {
-            if state_is(data, "failed") {
+            if state_is(data, "failed") && phase_problems(camp, c, phase)?.is_empty() {
                 items.add(
                     5,
                     "phase-failed",
@@ -288,7 +324,7 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
         let name = py_str(&c["cell"]);
         for (phase, data) in phases.iter().zip(datas) {
             if state_is(data, "pending") {
-                if start_problems(camp, c, phase)?.is_empty() {
+                if phase_problems(camp, c, phase)?.is_empty() {
                     items.add(
                         6,
                         "phase-start",
@@ -375,27 +411,43 @@ pub fn briefing_due(camp: &mut Campaign) -> Res<Obj> {
 pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
     let phases = camp.phases();
     let mut cells = Vec::new();
-    for cell in camp.cells()? {
+    let declared = camp.cells()?;
+    let decl = Value::Object(camp.decl.clone());
+    for cell in declared {
         let name = py_str(need(&cell, "cell")?);
         let mut table = Obj::new();
         for phase in &phases {
             let data = camp.phase(&name, phase)?;
-            table.insert(
-                phase.clone(),
-                Value::Object(obj([
-                    ("state", need(&data, "state")?.clone()),
-                    ("attempt", data["attempt"].clone()),
-                ])),
-            );
+            let state = need(&data, "state")?.clone();
+            let mut row = obj([
+                ("state", state.clone()),
+                ("attempt", data["attempt"].clone()),
+            ]);
+            let unfinished = eq_str(Some(&state), "running") || eq_str(Some(&state), "failed");
+            if eq_str(cell.get("state"), "open") && unfinished {
+                let problems = phase_problems(camp, &cell, phase)?;
+                if !problems.is_empty() {
+                    row.insert("blocked_by".into(), strings(&problems));
+                }
+            }
+            table.insert(phase.clone(), Value::Object(row));
         }
-        cells.push(Value::Object(obj([
+        let mut entry = obj([
             ("cell", cell["cell"].clone()),
             ("group", need(&cell, "group")?.clone()),
             ("state", cell["state"].clone()),
             ("review", cell["review"].clone()),
             ("origin", cell["origin"].clone()),
             ("phases", Value::Object(table)),
-        ])));
+        ]);
+        if opt_truthy(cell.get("requires")) {
+            entry.insert("requires".into(), cell["requires"].clone());
+            let missing = misplaced(&decl, &cell)?;
+            if !missing.is_empty() {
+                entry.insert("missing_environments".into(), Value::Array(missing));
+            }
+        }
+        cells.push(Value::Object(entry));
     }
     let mut groups = Vec::new();
     let mut stale_all = Vec::new();

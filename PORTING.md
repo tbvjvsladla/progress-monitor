@@ -441,3 +441,118 @@ attempt 2(c10 회차 1·2, c11 회차 1 반영 뒤 트리) 자기 확인:
 - no-python: `git ls-files '*.py'`가 비고, PORTING.md 밖에 걸리는 줄이 없다(`NO-PY-OK`).
 
 판정: **COMPLETE** (`.py` 삭제, 문서·설정 갱신, 버전 2.0.0, MANIFEST 재생성, PORTING.md).
+
+## 2.3.0 — `logic-py` 1.2.0의 일시정지·재개와 캠페인 관리 개선
+
+이 절은 `logic-py` 1.2.0(태그 `v1.2.0`)에 새로 들어온 기능을 `logic-rust` 2.2.0(`57e756c`, 태그 `v2.2.0`)에 옮긴 기록이다. 이 판의 기준선은 1.2.0이고, 출발점은 2.2.0이다. 위의 c10~c21 절은 2.0.0까지의 기록이라 고치지 않는다. 그 뒤에 바뀐 사실은 아래 「바뀐 기록」에서 줄 번호로 가리킨다.
+
+- 옮긴 기능은 여섯 가지다. 캠페인 일시정지·재개(`pause`·`resume`), 사람의 답을 기다린 구간과 일시정지 구간을 뺀 단계 시간 예산, 답을 기다리는 cell이 있어도 같은 묶음의 다른 cell 단계는 계속하는 것, 재개 때 새 선행 조건을 기다리는 `blocked_by`, 묶음의 `provides`와 cell의 `requires`로 보는 환경 배치, lint의 위임 작업 폴더 건너뛰기다.
+- 2.1.0과 2.2.0은 이 파일을 갱신하지 않았다. 그래서 c12 표는 1.0.0의 50건까지만 있다. 2.2.0 출발점의 시험은 lib 단위 37건과 통합 66건(rules 19, transitions 23, final_run 4, hook 8, package 12)이다.
+- 「의도한 변경」 1~8은 이 판에도 그대로 적용된다. 예를 들어 새 명령 `pause`·`resume`의 사용법·오류 문구는 7을 따른다.
+
+### 1.2.0 → 2.3.0 대응
+
+| 1.2.0(`scripts/pm.py`, `scripts/check_campaign.py`) | 2.3.0 |
+|---|---|
+| `CAMPAIGN_EVENTS`, `campaign_state`, `pause_spans`, `answered_waits`, `covered_seconds`, `phase_overdue` | `src/pause.rs`(같은 이름. `json_list`는 사건·hitl 목록을 JSON 값으로 넘기는 도우미) |
+| `RESERVED_EVENTS`에 더한 `campaign-pause`·`campaign-resume` | `src/lib.rs` `RESERVED_EVENTS`(24 → 26) |
+| `pm_prefix`, `read_events`, `paused_instances`, ACTIVE가 없을 때 오류의 일시정지 목록 | `src/campaign.rs`의 모듈 함수 `pm_prefix`·`read_events`·`paused_instances`와 `Campaign::open`(`Campaign::pm_prefix`는 모듈 함수 `pm_prefix`를 부른다) |
+| 재개의 사건 쓰기에서 OS 오류만 가려내는 것 | `Campaign::try_emit`와 `EmitError::{Os, Other}`(`emit`은 그 위의 래퍼) |
+| `cmd_pause`, `cmd_resume`, `reset_monitor`, `phase_problems`(1.1.0의 `start_problems`), `placement_refusal`, `cmd_open`·`cmd_cell_add`·`cmd_cell_move`의 배치 검사, `cmd_phase_retry`·`cmd_phase_close`의 선행 조건 검사 | `src/commands.rs`(같은 이름. `cmd_resume`의 사건 쪽은 `resume_event`, 선언 이름 검사는 `names_only`·`is_name`, 단계 명령 셋(start, retry, close)의 조건 검사는 `require_conditions`) |
+| `declared_cell`, `group_environments`, `missing_environments`, `misplaced`, `misplaced_cells`, `held_groups`, `phase_blockers` | `src/flow.rs`(같은 이름. `held_groups`는 `Held { gates, members }`를 돌려준다) |
+| `actionable`(misplaced 항목, 기다리는 묶음 판정), `build_status`(`blocked_by`, `requires`, `missing_environments`) | `src/status.rs` |
+| `directive`(misplaced), `hook_decision`(시간 예산) | `src/hook.rs` |
+| `build_parser`, `main`(`pause`와, Campaign을 만들기 전에 처리하는 `resume`) | `src/cli.rs`(`Special::Resume`) |
+| `for x in v`의 순회 | `py::iterate`(`src/pause.rs`와 `src/flow.rs`가 같이 쓰고, `list_or_empty`도 이것을 쓴다) |
+| `check_placeholders`의 `os.walk` 가지치기 | `lint::files_below(root, skip)`와 `rules::unchecked_folder` |
+| `negative_control`의 `delegate/1/tmp` fixture | `lint/control.rs` `negative_control`(`cells/beta/delegate/1/tmp/cache/foreign.md`) |
+
+### 바뀐 기록 (2.2.0까지의 줄)
+
+아래 줄 번호는 이 파일의 2.2.0 판 기준이다. 그 줄들은 2.2.0까지의 기록이라 그대로 둔다.
+
+- 84·109·124줄은 훅의 `phase_minutes`가 `time::timedelta_of`를 거친다고 적는다. 2.3.0의 훅은 그렇지 않다.
+  - 지금은 `py::seconds_of(Campaign::budget_value("phase_minutes")) * 60.0`(float 초)으로 읽고, `pause::phase_overdue`가 판정한다.
+  - 그래서 1e308을 넘는 int는 `OverflowError: int too large to convert to float`가 된다. 1.2.0의 `camp.budget("phase_minutes") * 60.0`과 같다.
+  - `briefing.every_hours`는 지금도 `timedelta_of`로 받는다(`src/status.rs`).
+- 187행(c11 대응 표의 `Path.rglob` 행): 기준이 `os.walk`로 위에서 아래로 도는 순회로 바뀌었다. `lint::files_below(root, skip)`이 대응한다. "구성요소 순 정렬"은 위에서 아래로 도는 순서가 되었다.
+- 198행(c11 「보존한 특이 동작」의 `placeholder-left` 순회)의 두 군데
+  - "경로 구성요소 순 정렬(`a/x` < `a-b/x`)"은 위에서 아래로 도는 순서가 되었다. 폴더의 파일이 하위 폴더 내용보다 먼저다. 같은 층은 이름 순이라 `a/x` < `a-b/x`는 그대로다.
+  - "`logs/`로 시작하는 상대 경로 건너뜀"은 가지치기가 되었다. 루트의 `logs`와 `cells/<cell>/delegate/<n>/tmp` 폴더에 들어가지 않는다.
+- 241행(c11 검사의 lib 단위 시험 수): 1건 늘었다(`lint::tests::own_files_come_before_subfolders`).
+- 256행 근처(c12 대응 표): 1.2.0의 새 시험 묶음이 더해진다. `PauseTests`는 `tests/pause.rs`, `PlacementTests`는 `tests/placement.rs`, `LintTests`는 `tests/lint.rs`다. 아래 「시험 대응」을 본다.
+- 262행(c12의 `assert_lint` 행): 이제 종료 코드를 받고(`assert_lint_code`) 보고서를 돌려준다.
+- 음성 대조에 fixture `delegate/1/tmp`를 더했다. `temp_base`는 탐침 파일을 지우지 못한 폴더를 버리고 다음 후보로 간다. 기준과 같다.
+
+### 시험 대응
+
+1.2.0 `tests/test_pm.py`는 73건이다(1.1.0의 54건과 새 19건). Rust 이름은 원본에서 `test_`를 뗀 것이고, 단언은 바꾸지 않았다.
+
+| 원본(`tests/test_pm.py`) | Rust |
+|---|---|
+| `PauseTests` 12건: `pause_lets_another_campaign_open`, `refusals_leave_active_alone`, `pause_waits_for_a_running_final_check`, `resume_refuses_another_active_and_unpaused`, `paused_time_is_not_counted_against_the_phase_budget`, `hook_is_silent_while_paused_and_starts_fresh_after_resume`, `status_names_the_paused_campaign`, `event_refuses_the_campaign_level_events`, `pause_again_finishes_a_pause_that_stopped_half_way`, `pausing_again_does_not_write_a_second_event`, `resume_keeps_active_when_only_its_event_failed`, `pause_and_resume_round_trip` | `tests/pause.rs`(같은 이름) |
+| `PlacementTests` 3건: `open_refuses_a_requirement_no_earlier_group_provides`, `running_change_is_not_retried_but_handed_over`, `add_and_move_check_the_destination` | `tests/placement.rs`(같은 이름) |
+| `LintTests.test_lint_skips_delegated_scratch_trees` | `lint::lint_skips_delegated_scratch_trees` |
+| `HookTests.test_hook_excludes_answered_cell_wait_from_phase_budget` | `hook::hook_excludes_answered_cell_wait_from_phase_budget` |
+| `TransitionTests.test_running_change_waits_for_a_newly_declared_dependency` | `transitions::running_change_waits_for_a_newly_declared_dependency` |
+| `TransitionTests.test_needs_left_null_or_naming_the_cell_itself` | `transitions::needs_left_null_or_naming_the_cell_itself` |
+| `TransitionTests.test_waiting_cell_does_not_block_others`(1.2.0에서 넓힘) | `transitions::waiting_cell_does_not_block_others`(같은 이름, 같이 넓힘) |
+
+Rust에만 있는 시험
+
+- `pause::paused_time_runs_to_now_after_a_failed_resume`: 재개가 사건을 쓰기 전에 멈추면 일시정지 구간이 지금까지 이어지는지 본다. 오라클에는 없다.
+- case 표 시험: `pause_cases::recorded_cases_of_the_baseline_match`(1211건, `tests/fixtures/pause_cases.jsonl`)와 `flow_cases::recorded_cases_of_the_baseline_match`(1388건, `tests/fixtures/flow_cases.jsonl`). 아래 「순수 판정의 기준 이식」을 본다.
+- lib 단위: `flow::tests` 3건, `pause::tests` 1건, `lint::tests::own_files_come_before_subfolders` 1건.
+
+시험 도우미(`tests/common/mod.rs`)에 더한 것: `now_us`, `utc_iso`, `utc_iso_minutes_before`, `Sandbox::edit_journey`·`retime`(journey 시각 고쳐 쓰기), `assert_lint`(보고서를 돌려줌)·`assert_lint_code`, `copy_tree`, `Sleeper`(살아 있는 pid로 실행 중인 gate를 흉내), `ModeGuard`(읽기 전용 모드와 복원).
+
+개수: lib 단위 37 → 42, 통합 66 → 88이다. 통합에서 pause 13, placement 3, lint 1, pause_cases 1, flow_cases 1이 늘었고, hook은 8 → 9, transitions는 23 → 25다. 이 수는 소스의 `#[test]`를 센 것이다. 실행 결과는 아래 「검사」에 있다.
+
+### 기존 코드의 정리
+
+- `src/lint/control.rs` `temp_base`: 탐침 파일을 지우지 못한 폴더는 버리고 다음 후보로 간다. 기준과 같다.
+- `src/lint/rules.rs`의 시험 도우미 `valid_instance`: 사전 정리에서 `NotFound`만 받아들인다.
+
+### 순수 판정의 기준 이식
+
+1.2.0에서 새로 생긴 순수 판정 함수는 rust-anything 5.0.2의 record·diff·gate 루프로 옮겼다. 1.2.0의 판정을 입력마다 기록하고(시험의 호출, 경계 사례, 생성한 입력), Rust 쪽 결과를 기록 전부와 맞춘 뒤 앱 모듈로 옮겼다. 기록된 case 전부를 fixture로 싣고, case 표 시험이 앱 모듈로 돌린다.
+
+| 기록한 함수(1.2.0 `scripts/pm.py`) | 기록된 case | 앱 쪽 | case 표 시험 |
+|---|---|---|---|
+| `campaign_state`, `pause_spans`, `answered_waits`, `covered_seconds`, `phase_overdue`, 이 판정들이 쓰는 `parse_time` | 1211건(`parse_time` 12건 포함) | `src/pause.rs`(`parse_time`은 2.2.0 그대로인 `src/time.rs`) | `tests/pause_cases.rs` + `tests/fixtures/pause_cases.jsonl` |
+| `declared_cell`, `group_environments`, `missing_environments`, `misplaced`, `misplaced_cells`, `held_groups`, `phase_blockers` | 1388건 | `src/flow.rs` | `tests/flow_cases.rs` + `tests/fixtures/flow_cases.jsonl` |
+
+- diff는 1211/1211, 1388/1388이다. 오류를 내는 case는 기록된 오류 종류를 낸다.
+- enable·shim·shadow는 없다. 앱은 이식 결과를 따로 부르지 않고, 그 판정을 자기 모듈로 옮겼다.
+- lint의 트리 순회와 문서에는 이 루프를 쓰지 않았다. 순수 판정 함수 단위가 아니기 때문이다.
+
+### 오라클
+
+- 오라클은 1.2.0 `tests/test_pm.py`의 실행기 시험 73개를 실행 파일 경계로 옮긴 것이다. 이 판의 바이너리를 `PM_BIN`·`PM_LINT_BIN`으로 받아 하위 프로세스로 돌린다.
+- 바꾼 곳은 닫힌 목록으로 관리했다. 실행 방식의 변경(프로세스 안 호출을 하위 프로세스로)만 있다. 단언 변경은 없고, 제외한 시험도 없다.
+- 옮긴 시험 자체도 네 가지로 확인했다. 시험 이름 집합이 1.2.0과 같은지, 단언 줄이 순서까지 같은지, 1.2.0 판으로 오라클이 통과하는지, 가짜 실행 파일과 없는 경로로는 실패하는지다.
+- 결과: 이 판의 바이너리로 73개가 모두 통과했다(아래 「검사」).
+
+### 알려진 차이
+
+의도한 변경 1~8 밖의 차이는 아래 둘이다. 이번에 옮긴 기능이 아니라서 고치지 않았다.
+
+- 읽을 수 없는 폴더: Rust lint는 종료 1로 끝난다. 기준선(1.1.0의 `rglob`, 1.2.0의 `os.walk`)은 그 폴더를 건너뛴다. 2.2.0부터 있던 차이다.
+- 음성 대조 임시 폴더의 정리 실패: Rust `ScratchDir`의 Drop은 오류를 버린다. 기준선의 `TemporaryDirectory`는 `FileNotFoundError`가 아니면 오류를 낸다.
+
+### 검사
+
+이 판의 출시 전 검사에서 확인한 것이다.
+
+| 검사 | 결과 |
+|---|---|
+| 오라클: logic-py 1.2.0의 실행기 시험 73개(단언 불변, 제외 없음)를 `PM_BIN`·`PM_LINT_BIN`으로 이 판의 바이너리에 돌림 | 모두 통과 |
+| 옮긴 시험의 확인 네 가지(위 「오라클」) | 통과 |
+| `cargo build --release --locked`, `cargo test --locked`(lib 단위 42개, 통합 88개. case 표 1211건·1388건 포함) | 통과 |
+| `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` | 통과 |
+| 패키지 검사: `sanitize_check`, `package_manifest --check` | 통과(`SANITIZE OK (0 hits)`, `MANIFEST OK`) |
+| 설치 smoke: `smoke_install` | `SMOKE-PASS` |
+
+`PACKAGE_MANIFEST.json`은 이 절을 쓴 뒤 `target/release/package_manifest`로 다시 썼다(79 files, version 2.3.0).
+
+판정: **COMPLETE** (일시정지·재개와 캠페인 관리 개선 여섯 가지, 문서, 버전 2.3.0, MANIFEST 재생성, 이 절).

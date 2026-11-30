@@ -16,6 +16,7 @@ pub mod checks;
 pub mod cli;
 pub mod commands;
 pub mod error;
+pub mod flow;
 pub mod hook;
 pub mod init;
 pub mod install;
@@ -24,6 +25,7 @@ pub mod lint;
 pub mod lock;
 pub mod manifest;
 pub mod paths;
+pub mod pause;
 pub mod printable;
 pub mod proc;
 pub mod py;
@@ -47,7 +49,7 @@ pub const SECTIONS: [&str; 6] = [
 pub const REVIEW: [&str; 4] = ["none", "user-request", "high-impact", "judgment"];
 
 /// Events only the executor may write; `event` refuses them.
-pub const RESERVED_EVENTS: [&str; 24] = [
+pub const RESERVED_EVENTS: [&str; 26] = [
     "campaign-open",
     "phase-start",
     "phase-retry",
@@ -72,6 +74,8 @@ pub const RESERVED_EVENTS: [&str; 24] = [
     "hang",
     "monitor-release",
     "brief",
+    "campaign-pause",
+    "campaign-resume",
 ];
 
 pub const GROUP_CANCELLED: &str = "취소";
