@@ -1,14 +1,14 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
     "__pycache__",
     ".cache"
   ],
-  "file_count": 38,
+  "file_count": 39,
   "files": [
     {
       "path": ".gitattributes",
@@ -27,22 +27,22 @@
     },
     {
       "path": "README.md",
-      "bytes": 17605,
+      "bytes": 18554,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 12277,
+      "bytes": 14093,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 32253,
+      "bytes": 34675,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/_template/campaign.json",
-      "bytes": 2645,
+      "bytes": 2927,
       "mode": "0644"
     },
     {
@@ -142,32 +142,37 @@
     },
     {
       "path": "references/contract.md",
-      "bytes": 3782,
+      "bytes": 3827,
       "mode": "0644"
     },
     {
       "path": "references/direction.md",
-      "bytes": 5476,
+      "bytes": 5926,
       "mode": "0644"
     },
     {
       "path": "references/gate.md",
-      "bytes": 14575,
+      "bytes": 15100,
       "mode": "0644"
     },
     {
       "path": "references/hooks.md",
-      "bytes": 4128,
+      "bytes": 5888,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 10789,
+      "bytes": 10857,
+      "mode": "0644"
+    },
+    {
+      "path": "references/verify.md",
+      "bytes": 13252,
       "mode": "0644"
     },
     {
       "path": "scripts/check_campaign.py",
-      "bytes": 47039,
+      "bytes": 51469,
       "mode": "0755"
     },
     {
@@ -177,27 +182,27 @@
     },
     {
       "path": "scripts/pm.py",
-      "bytes": 108075,
+      "bytes": 179553,
       "mode": "0755"
     },
     {
       "path": "scripts/sanitize_check.py",
-      "bytes": 2249,
+      "bytes": 2403,
       "mode": "0755"
     },
     {
       "path": "scripts/smoke_install.py",
-      "bytes": 11712,
+      "bytes": 13269,
       "mode": "0755"
     },
     {
       "path": "tests/test_package.py",
-      "bytes": 7672,
+      "bytes": 9430,
       "mode": "0644"
     },
     {
       "path": "tests/test_pm.py",
-      "bytes": 75459,
+      "bytes": 103286,
       "mode": "0644"
     }
   ]

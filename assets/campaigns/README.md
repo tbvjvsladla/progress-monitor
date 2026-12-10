@@ -25,7 +25,10 @@ campaigns/
    │   ├─ cell.md      이 cell의 현재 상태 요약
    │   └─ phases/{prepare,change}.status.json
    ├─ gates/<group>.status.json   gate의 상태와 검사별 결과. _final은 마지막 전체 검증
-   ├─ receipts/<검사 id>/<n>.json 검사를 실행할 때마다 하나. invalidated.json은 무효 표시
+   ├─ plans/<cell>/<n>/           verify plan이 만든 항목 단위 계획(plan.json, <arm>.items.json)
+   ├─ receipts/<검사 id>/<n>.json 검사를 실행할 때마다 하나. invalidated.json은 무효 표시.
+   │                              verify 셀은 <n>.coverage.json(줄 커버리지 sidecar)을 함께 둘 수 있다
+   ├─ receipts-index.jsonl        verify 항목 영수증의 결정론 색인(index rebuild로 재생성)
    ├─ logs/            실행기가 받은 검사와 증명 명령의 출력
    ├─ journey.jsonl    사건 기록 (추가만)
    ├─ evidence_pointers.json   근거의 위치
@@ -39,7 +42,7 @@ campaigns/
 | `campaign.json` | 목표, 연결된 plan·checklist, 대상, 검사, 묶음, 상한, cell 목록 | plan에 따라 손으로 쓴다. 수행 중의 cell 추가·취소·묶음 재편과 cell의 상태는 실행기가 쓴다. 검토 표시·상한·검사 기준은 사용자 승인 없이 바꾸지 않는다 |
 | `cell.md` | 목표, 확인된 사실, 적용한 변경, 검증, 막다른 길, 남은 계획 | 그 단계의 수행자가 단계를 끝낼 때 현재 상태로 고쳐 쓴다 |
 | `phases/*.status.json` | 단계의 상태와 증명 | 실행기가 쓴다. `proof.check`와 `proof.expect`만 미리 손으로 적는다 |
-| `gates/`, `receipts/`, `logs/` | gate의 결과, 검사 실행의 영수증, 원시 출력 | 실행기가 쓴다 |
+| `gates/`, `plans/`, `receipts/`, `receipts-index.jsonl`, `logs/` | gate의 결과, verify 실행 계획, 검사·항목 영수증과 커버리지 sidecar, 결정론 색인, 원시 출력 | 실행기가 쓴다 |
 | `journey.jsonl` | 사건: 단계 전이, 검사, gate, 구조 변경, 검토, 사람에게 넘김, 정체 | 실행기가 줄을 추가한다. 기존 줄을 고치지 않는다 |
 | `evidence_pointers.json` | 원시 근거와 문서의 경로 | 메인 에이전트가 추가한다 |
 | `briefing.md` | 최신 브리핑 | 브리핑 작성자(새 맥락의 서브에이전트) |
@@ -105,7 +108,8 @@ campaigns/
 | `checks[]` | 검사의 선언(아래) |
 | `groups[]` | 검증 묶음. `group`(이름), `checks`(gate에서 돌릴 검사의 id), 선택 `provides`(이 묶음에서 처음 갖춰지는 환경의 이름 목록. 예: 브랜치 내용, 실제 노드) |
 | `final.checks` | 캠페인을 닫기 전에 gate의 결과를 재사용하지 않고 돌릴 검사 |
-| `cells[]` | `cell`(폴더 이름), `goal`, `group`, `needs`(먼저 끝나야 하는 cell), 선택 `requires`(수용에 필요한 환경의 이름 목록), `review`, `origin`, `parent`, `state` |
+| `type_enforced` | 선택 불리언(기본 `false`, 신규 `_template`은 `true`). `true`이면 모든 cell에 `type`이 필수다 |
+| `cells[]` | `cell`(폴더 이름), `goal`, `group`, 선택 `type`(종류), 선택 `run`(항목 단위 `verify` 계획 등), `needs`(먼저 끝나야 하는 cell), 선택 `requires`(수용에 필요한 환경의 이름 목록), `review`, `origin`, `parent`, `state` |
 
 **환경 배치.** cell이 쓸 수 있는 환경은 자기 묶음과, 구성원의 `needs`를 따라 기다리는 묶음들의 `provides`를 합친 것이다. `requires`에 그 밖의 환경이 있으면 숨은 순환이다(`needs`에는 순환이 없어도 그 환경은 뒤 묶음에서야 생긴다). 실행기는 `open`·`cell add`·`cell move`를 `environment-unavailable`로 거절하고, 이미 실행 중이면 마지막 단계를 막고 `misplaced` 항목으로 보이며 재시도를 지시하지 않는다. 해법은 그 요구를 환경이 처음 생기는 묶음의 cell로 옮기는 것이다. 사람이 정해야 하면 `hitl open --cell <cell> --kind placement`로 넘긴다. `status`는 `requires`를 선언한 cell에 그 목록을, 빠진 환경이 있으면 `missing_environments`도 보인다.
 
@@ -139,6 +143,7 @@ campaigns/
 
 | 키 | 값 |
 |---|---|
+| `type` | `build`(일반 구현·문서), `verify`(검증), `diagnose`(원인 조사), `measure`(성능·지표 측정). `type_enforced: true`이면 필수 |
 | `review` | `none`(검사만으로 닫는다), `user-request`(사용자가 독립 검토를 요청했다), `high-impact`(권한·데이터 손실·외부 변경처럼 영향이 크다), `judgment`(명령 하나로 정답을 가를 수 없다) |
 | `origin` | `plan`(캠페인을 열 때 있던 것), `auto`(수행 중에 만든 것) |
 | `parent` | 이 cell이 갈라져 나온 cell. 없으면 `null` |
@@ -185,6 +190,7 @@ campaigns/
 - `reusable`이 거짓인 영수증(입력이 비었다, 커밋되지 않았다, 대상이 Git 저장소가 아니다, 입력의 Git 객체 ID를 얻을 수 없다, 검사가 도는 동안 입력이 바뀌었다)은 다시 쓰지 않는다.
 - `covers`: 이 검사가 덮는 검사마다 실행 직전의 그 검사의 입력. 그 입력이 커밋되지 않았으면 적지 않는다.
 - `receipts/<검사 id>/invalidated.json`은 `{"utc": "...", "reason": "..."}`다. 그 시각보다 앞선 그 검사의 영수증과 덮음은 쓰지 않는다.
+- **항목 단위 `verify` 영수증과 색인**: `verify close`와 `receipts import`는 `receipts/<cell>/<n>.json`(`kind: "verify-items"`, `scope: "verify"`, `source_commit`, `harness_commit`, `overlay`, `coverage_sidecar`, `items[]`, `extra_items[]`)을 쓰고, 커버리지가 있으면 `receipts/<cell>/<n>.coverage.json` sidecar를 함께 저장한다. 모든 `verify-items` 영수증 항목은 `receipts-index.jsonl`에 한 줄씩 색인되며 `pm index rebuild`로 결정론적으로 재생성하고 `pm history`로 조회한다. 자세한 스키마와 3단 판별 규칙은 progress-monitor 스킬의 `references/verify.md`에 있다.
 
 ### journey.jsonl
 
@@ -200,7 +206,12 @@ campaigns/
 | `check` | `check`, `outcome`, `scope`, `receipt`, `reason` |
 | `gate`, `final` | `group`(gate만), `state`, `checks`, `seconds` |
 | `gate-reopen` | `group`, `reason` |
-| `cell-add` ★ | `cell`, `group`, `parent`, `review`, `reason`, 묶음을 새로 만들었으면 `group_checks` |
+| `cell-add` ★ | `cell`, `group`, `parent`, `review`, `reason`, `type`(있으면), 묶음을 새로 만들었으면 `group_checks` |
+| `cell-type-set` | `cell`, `from`, `to`, `reason` |
+| `type-backfill` | `applied`(`[{"cell", "type"}]`), `review_candidates`(`[<cell>]`) |
+| `verify-plan` | `cell`, `n`, `source_commit`, `harness_commit`, `to_run`, `reused_all`, `plan` |
+| `verify-close` | `cell`, `n`, `result`, `receipt`, `plan`, `ref`, `counts`, `extra_items` |
+| `receipts-import` | `cell`, `n`, `result`, `receipt`, `ref`, `items` |
 | `cell-cancel` ★ | `cell`, `reason` |
 | `regroup` ★ | `cell`, `from`, `to`, `reason`, 묶음을 새로 만들었으면 `group_checks` |
 | `cell-reopen`, `cell-stop` | `cell`, `reason` |
@@ -352,7 +363,9 @@ lint --list-control          # 규칙별 자체검사 결과를 본다
 | `auto-cap-exceeded` | `origin`이 `auto`인 cell이 `budgets.auto_cells`에 사용자가 허용한 수를 더한 것보다 많다 | 인스턴스 |
 | `check-duplicate` | 검사의 `id`가 겹치거나, 명령·실행 폴더·환경 변수가 모두 같은 검사가 둘 이상이다 | 인스턴스 |
 | `ref-invalid` | cell의 묶음, 묶음과 마지막 검증의 검사, `covers`, `parent`, `needs`가 선언에 없는 것을 가리킨다 | 인스턴스 |
-| `gate-not-proven` | gate가 `passed`인데 검사별 결과에 통과·재사용·덮임이 아닌 것이 있거나, 가리키는 영수증이 없거나, 선언한 검사의 결과가 빠졌다 | 인스턴스 |
+| `gate-not-proven` | gate가 `passed`인데 검사별 결과가 비었거나 통과·재사용·덮임이 아닌 것이 있거나, 가리키는 영수증이 없거나(`verify:<cell>`은 `kind: "verify-items"`·`result: "PASS"` 확인), 선언한 검사나 `run.plan`을 가진 `verify` 셀의 결과가 빠졌다 | 인스턴스 |
+| `cell-type-invalid` | `cell.type`이 허용값(`build`·`verify`·`diagnose`·`measure`) 밖이거나, `type_enforced: true`인데 `type`이 빠졌다 | 인스턴스 |
+| `cell-type-contradiction` | `cell.type`이 `run` 선언이나 소속 묶음의 `checks`와 모순된다(`verify`에 `run`과 `checks` 둘 다 없음, `measure`에 `run.kind != "measure"` 또는 `run.plan` 있음, `diagnose`에 `run.plan` 있음) | 인스턴스 |
 
 **검사가 보지 않는 것.** 다음은 규약이며 이 검사가 강제하지 않는다.
 

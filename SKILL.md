@@ -3,7 +3,7 @@ name: progress-monitor
 description: "2계층 캠페인을 수행할 때 쓴다. 검증을 묶음의 gate에서만 한 번 돌리고(재사용·덮임·재실행 거절), 단계를 새 맥락의 수행자에게 넘기며, 정체를 알아채 우회하고, 수행 중의 방향 조정과 사람에게 넘김을 기록한다. 캠페인이 없는 과업에는 쓰지 않는다."
 metadata:
   runtime: "Python 3.9+ 표준 라이브러리, Git"
-  version: "1.2.0"
+  version: "1.4.0"
 ---
 
 # 진행 감시 (progress-monitor)
@@ -62,18 +62,25 @@ metadata:
 | `resume <camp-id> --reason <사유>` | `ACTIVE`가 비었을 때(또는 도중에 멈춘 일시정지·재개로 이미 그 캠페인을 가리킬 때) 일시정지한 캠페인을 다시 활성으로 한다. `campaign-resume` 사건을 남기고 정체 카운터와 세션 묶음을 비운다. `ACTIVE`가 다른 캠페인을 가리키거나 그 캠페인이 일시정지가 아니면 거절한다 |
 | `status` | 상태, 스스로 할 수 있는 일, 기다리는 결정, `STALE`인 통과, 브리핑 때를 보인다 |
 | `phase start\|close\|retry <cell> <phase>` | 단계를 시작한다, 증명 명령을 실행해 닫는다, 정체한 단계를 다시 시작한다 |
-| `gate run <group> [--force <검사> --reason <사유>]` | 묶음의 검사를 규칙대로 돌린다 |
+| `gate run <group> [--force <검사> --reason <사유>]` | 묶음의 검사와 `run.plan`을 가진 `verify` 셀을 규칙대로 돌린다 |
 | `gate reopen <group> --reason <사유>` | 통과한 gate를 다시 연다 |
 | `final run [--force <검사> --reason <사유>]` | 마지막 전체 검증을 돌린다 |
 | `check invalidate <검사> --reason <사유>` | 그 검사의 지금까지의 영수증과 덮음을 무효로 한다 |
 | `explore open --cell <cell> --reason <사유>` | 후보를 실제로 실행해 비교하는 방향 조정을 연다 |
 | `check run <검사> --explore <id> --target <작업 트리>` | 후보의 작업 트리에서 검사 하나를 돌린다 |
 | `explore close <id> --selected <후보> --ref <근거>` | 고른 결과를 사건으로 남긴다 |
-| `cell add <spec.json>` | 새 cell을 만든다 |
+| `cell add <spec.json>` | 새 cell을 만든다(`type_enforced: true`이면 `type` 필수) |
 | `cell cancel\|reopen\|stop <cell> --reason <사유>` | 취소한다, `change`를 다시 연다, 멈춘다 |
 | `cell move <cell> <group> --reason <사유> [--checks <id,...>]` | 묶음을 옮긴다 |
 | `cell resume <cell> --ref <근거>` | 사용자의 승인으로 멈춘 cell을 다시 연다 |
 | `cell close <cell> [--accept-ref <근거>]` | 서 있는 검토가 clean이거나 받아들인 cell을 닫는다. `--accept-ref`는 사람이 남은 차단을 받아들였을 때 쓴다(`stopped` cell에도 쓴다. gate가 통과해 있지 않으면 cell을 `open`으로 돌리고 gate 통과 때 닫는다) |
+| `type set <cell> <build\|verify\|diagnose\|measure> --reason <사유>` | cell의 `type`을 설정하고 닫힌 모순 목록을 검증한다([verify.md](references/verify.md)) |
+| `type backfill [--apply]` | `type`이 없는 cell을 분류한다. 기본은 dry-run이고 `--apply` 시 모호하지 않은 제안만 적용한다 |
+| `verify plan <cell> [--full --reason <사유>] [--overlay-ref <경로>] [--source-commit <rev>] [--harness-commit <rev>]` | `verify` 셀의 항목 단위 실행 계획(`plans/<cell>/<n>/`)을 세운다(3단 코드 변동 판별·오버레이 비교) |
+| `verify close <cell> [--out <경로>] --ref <근거> [--plan <n>] [--manifest <M> [--manifest-root <R>]] [--stats <J>] [--allow-extra]` | 실행 결과를 회수해 항목 영수증·커버리지 sidecar·색인을 기록한다(계획 밖 항목은 기본 거절) |
+| `index rebuild` | 모든 `receipts/*/*.json`으로 `receipts-index.jsonl`을 결정론적으로 재생성한다 |
+| `history --item <id> [--axis k=v]... [--cell <cell>]` | 색인에서 항목의 시간순 이력을 조회한다 |
+| `receipts import <cell> --out <경로> --ref <근거> [--source-commit <rev>] [--harness-commit <rev>] [--manifest <M> [--manifest-root <R>]]` | 과거 실행 결과를 씨앗 영수증(`imported: true`)으로 입고한다 |
 | `review record <cell> <review.json>` | 검토 결과를 사건으로 남긴다. 단계가 끝나지 않았거나(`cell-not-settled`), 서 있는 검토가 clean이거나(`review-not-needed`), 서 있는 차단을 아직 고치지 않았으면(`fix-first`) 거절한다 |
 | `hitl open (--cell <cell> \| --group <group> \| --final) --kind <종류> --question <물음>` | 결정을 사람에게 넘긴다 |
 | `hitl answer <id> --ref <근거> [--allow]` | 사용자의 답을 기록한다 |
@@ -81,13 +88,13 @@ metadata:
 | `brief [--done <경로>]` | 브리핑에 쓸 사실을 낸다 |
 | `metrics` | 검사 실행 수, 재사용·덮임 수와 비율, gate별 시간을 낸다 |
 | `monitor reset` | 정체 카운터와 세션 묶음을 지운다 |
-| `stop-hook --harness <이름>` | 하네스의 종료 훅에서 부른다([hooks.md](references/hooks.md)) |
-| `init [--harness claude\|codex\|both] [--apply]` | 루트에 `campaigns/`(README·`_template`)와 종료 훅 설정을 깐다. 기본은 무엇을 만들지 보이기만 한다. 있는 파일은 고치지 않는다 |
+| `stop-hook --harness claude\|codex\|agy` | 하네스의 종료 훅에서 부른다([hooks.md](references/hooks.md)) |
+| `init [--harness claude\|codex\|agy\|both\|all] [--apply]` | 루트에 `campaigns/`(README·`_template`)와 종료 훅 설정을 깐다(`both`는 Claude+Codex, `all`은 Antigravity CLI 포함 3종). 기본은 무엇을 만들지 보이기만 한다. 있는 파일은 고치지 않는다 |
 
 ## 설치
 
-1. 스킬 폴더 전체를 `.claude/skills/progress-monitor/`(Claude Code) 또는 `.agents/skills/progress-monitor/`(Codex)에 둔다. 두 하네스를 함께 쓰면 한쪽에 두고 다른 쪽은 디렉터리 심볼릭 링크로 잇는다.
-2. 루트에서 `python3 -B <스킬 폴더>/scripts/pm.py init`으로 만들 것을 보고, `--apply`로 만든다.
+1. 스킬 폴더 전체를 `.claude/skills/progress-monitor/`(Claude Code) 또는 `.agents/skills/progress-monitor/`(Codex·Antigravity CLI)에 둔다. 여러 하네스를 함께 쓰면 한쪽에 두고 다른 쪽은 디렉터리 심볼릭 링크로 잇는다.
+2. 루트에서 `python3 -B <스킬 폴더>/scripts/pm.py init`으로 만들 것을 보고, `--apply`로 만든다(Antigravity CLI까지 함께 깔려면 `--harness all`).
 3. `python3 -B <스킬 폴더>/scripts/check_campaign.py`로 틀을 검사한다.
 
 ## 참조 문서
@@ -95,9 +102,10 @@ metadata:
 필요한 것만 읽는다.
 
 - [gate.md](references/gate.md): 검증 묶음, 영수증, 재사용과 덮임, 강제 재실행, 마지막 전체 검증, 상태와 전이.
+- [verify.md](references/verify.md): 셀 종류(`type`), 항목 단위 `verify plan`/`verify close`, 3단 코드 변동 판별, 오버레이 비교, 커버리지 sidecar, 색인·`history`·`receipts import`, `gate run` 연계.
 - [monitor.md](references/monitor.md): 단계 위임과 인계, 지시문 틀, 정체, 브리핑.
 - [direction.md](references/direction.md): 방향 조정과 사람에게 넘김.
-- [hooks.md](references/hooks.md): 하네스별 종료 훅 설치.
+- [hooks.md](references/hooks.md): 하네스별 종료 훅 설치(Claude Code, Codex, Antigravity CLI).
 - [contract.md](references/contract.md): 캠페인이 프로젝트 규칙에 기대하는 최소 계약(1계층 문서, 승인, 수용).
 - 루트의 `campaigns/README.md`: 파일의 구조와 형식(패키지 사본은 `assets/campaigns/README.md`).
 

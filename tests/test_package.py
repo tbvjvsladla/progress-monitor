@@ -105,6 +105,30 @@ class Init(unittest.TestCase):
         self.assertEqual(command, "python3 -B .agents/skills/progress-monitor/scripts/pm.py stop-hook --harness codex")
         self.assertEqual([h["harness"] for h in out["hooks"]], ["codex"])
 
+    def test_agy_hook_points_at_the_skill(self):
+        inst = Installed(self, ".agents/skills")
+        _, out = inst.pm("init", "--apply", "--harness", "agy")
+        data = json.loads((inst.root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        command = data["progress-monitor"]["Stop"][0]["command"]
+        self.assertEqual(command, "python3 -B skills/progress-monitor/scripts/pm.py stop-hook --harness agy")
+        self.assertEqual([h["harness"] for h in out["hooks"]], ["agy"])
+
+    def test_all_harness_lays_three_hooks_while_both_stays_two(self):
+        inst_both = Installed(self)
+        _, out_both = inst_both.pm("init", "--apply")
+        self.assertEqual([h["harness"] for h in out_both["hooks"]], ["claude", "codex"])
+        self.assertFalse((inst_both.root / ".agents" / "hooks.json").exists())
+
+        inst_all = Installed(self)
+        _, out_all = inst_all.pm("init", "--apply", "--harness", "all")
+        self.assertEqual([h["harness"] for h in out_all["hooks"]], ["claude", "codex", "agy"])
+        self.assertEqual({h["state"] for h in out_all["hooks"]}, {"created"})
+        agy_data = json.loads((inst_all.root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            agy_data["progress-monitor"]["Stop"][0]["command"],
+            "python3 -B ../.claude/skills/progress-monitor/scripts/pm.py stop-hook --harness agy",
+        )
+
     def test_laid_template_passes_lint(self):
         inst = Installed(self)
         inst.pm("init", "--apply")
@@ -124,12 +148,24 @@ class Distribution(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="pm-san-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         # Built from pieces so the hygiene scan of this file stays clean.
-        planted = ["/" + "home/someone/x", "10." + "1.2.3", "me" + "@" + "corp.io", "val" + "_agent"]
+        planted = [
+            "/" + "home/someone/x",
+            "10." + "1.2.3",
+            "me" + "@" + "corp.io",
+            "val" + "_agent",
+            "ve" + "la",
+            "r9" + "a-act",
+            "Muse" + "-Glimmer",
+            "VELA_" + "TF_SD_METHODS",
+            "okf" + "_check",
+        ]
         (tmp / "a.md").write_text("\n".join(planted) + "\n", encoding="utf-8")
         done = run([sys.executable, "-B", str(SCRIPTS / "sanitize_check.py"), str(tmp)], PACKAGE)
         self.assertEqual(done.returncode, 1)
         for name in ("home_path", "private_ip", "email", "project_identifier"):
             self.assertIn(name, done.stdout)
+        for line_no in range(4, len(planted) + 1):
+            self.assertIn(f"a.md:{line_no}: project_identifier", done.stdout)
 
     def test_manifest_matches_tree(self):
         if not (PACKAGE / "PACKAGE_MANIFEST.json").is_file():

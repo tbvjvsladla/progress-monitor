@@ -16,7 +16,17 @@ DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED_DIRS = {".git", "__pycache__", ".cache", "node_modules"}
 # Written in pieces so this file does not match itself.
 SITE_NAMES = ["\uacbd\ub9ac\ub098\ub77c", "kyung" + "rinara"]
-PROJECT_NAMES = ["val" + "_agent", "easy" + "[_-]vllm", "vllm" + "[_-]simulator", "her" + "mes[_-]subagent"]
+PROJECT_NAMES = [
+    "val" + "_agent",
+    "easy" + "[_-]vllm",
+    "vllm" + "[_-]simulator",
+    "her" + "mes[_-]subagent",
+    r"\b" + "ve" + r"la\b",
+    "r9" + "a[_-]act",
+    "Muse" + "[_-]Glimmer",
+    "VELA_" + "TF_SD_METHODS",
+    "okf" + "[_-]check",
+]
 
 FORBIDDEN: dict[str, re.Pattern[str]] = {
     "site_name": re.compile("|".join(SITE_NAMES), re.IGNORECASE),

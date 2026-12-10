@@ -2,7 +2,7 @@
 
 > **여러 세션에 걸쳐 오래 도는 개선 작업(Long Time E2E)을, 꼭 필요한 검증만 한 번씩 돌리며 멈추지 않고 이어 가게 하는 캠페인 운영 스킬입니다.**
 >
-> 배포 버전 **1.2.0** · 브랜치 `logic-py` · Python 3.9+ 표준 라이브러리 · Git · Claude Code와 Codex 프로젝트 스킬용 전체 폴더 패키지
+> 배포 버전 **1.4.0** · 브랜치 `logic-py` · Python 3.9+ 표준 라이브러리 · Git · Claude Code, Codex, Antigravity CLI 프로젝트 스킬용 전체 폴더 패키지
 
 ## 해결하려는 문제: 하루를 넘기는 작업은 대화 기억으로 이어 갈 수 없습니다
 
@@ -34,7 +34,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 | `.claude/skills/progress-monitor/` (또는 `.agents/skills/`) | 운영 규칙(`SKILL.md`, `references/`), 실행기 `scripts/pm.py`, 형식 검사 `scripts/check_campaign.py` | 추적 |
 | `campaigns/README.md`, `campaigns/_template/` | 파일 구조와 형식의 정본, 인스턴스 뼈대 | 추적 |
 | `campaigns/<camp-id>/`, `campaigns/ACTIVE` | 실제로 도는 캠페인과 활성 표시(일시정지하면 `ACTIVE`를 지웁니다) | 로컬(권장) |
-| `.claude/settings.local.json`, `.codex/hooks.json` | 종료 훅 | 로컬 |
+| `.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json` | 종료 훅 | 로컬 |
 
 ## 이 패키지가 옮겨 주는 세 가지 자산
 
@@ -64,6 +64,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 - 건너뛴 것은 통과가 아닙니다. 재사용과 덮임은 근거가 된 영수증을 가리킵니다.
 - 모든 묶음이 끝나면 gate의 결과를 재사용하지 않는 **마지막 전체 검증**을 한 번 돌립니다. 묶음 사이의 상호작용은 여기서 잡습니다.
 - `metrics`가 실행 수, 재사용·덮임 비율, gate별 시간을 보여 줍니다.
+- **항목 단위 검증(`verify`)**: `type`(`build`/`verify`/`diagnose`/`measure`)으로 cell의 성격을 구분하고, `verify` 셀에서는 `verify plan`/`verify close`로 카탈로그·팔(arm) 단위 실행 계획을 세웁니다. 줄 단위 실측 커버리지 ∩ `git diff` → 카탈로그 `deps` → `deps_root`의 3단 판별과 오버레이 파일별 비교로 미변동 항목을 재사용하고, 계획 밖 항목을 기본 거절하며, 커버리지 sidecar·결정론 색인(`receipts-index.jsonl`)·`history`·`receipts import`를 제공합니다(`references/verify.md`).
 
 ## 사용자와 에이전트의 대화로 보는 사용법
 
@@ -89,7 +90,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 (
   set -euo pipefail
   SOURCE="/absolute/path/to/progress-monitor"   # 이 저장소를 받은 폴더(git clone)
-  VERSION="v1.2.0"
+  VERSION="v1.4.0"
   PROJECT="/absolute/path/to/project"           # 설치할 프로젝트 루트
   DEST="$PROJECT/.claude/skills/progress-monitor"
 
@@ -97,13 +98,13 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
   mkdir -p "$DEST"
   git -C "$SOURCE" archive "$VERSION" | tar -x -C "$DEST"
   python3 -B "$DEST/scripts/package_manifest.py" --check "$DEST" \
-    --against "$SOURCE" --ref "$VERSION"                         # MANIFEST OK (…, same bytes as v1.2.0)
+    --against "$SOURCE" --ref "$VERSION"                         # MANIFEST OK (…, same bytes as v1.4.0)
 )
 ```
 
 - **Claude Code**는 `.claude/skills/progress-monitor/`를 프로젝트 스킬로 읽습니다.
-- **Codex**만 쓰면 위 `DEST`를 `$PROJECT/.agents/skills/progress-monitor`로 바꿉니다.
-- **둘 다** 쓰면 한쪽에 설치하고 다른 쪽은 디렉터리 심볼릭 링크로 잇습니다.
+- **Codex**와 **Antigravity CLI**만 쓰면 위 `DEST`를 `$PROJECT/.agents/skills/progress-monitor`로 바꿉니다.
+- **여러 하네스를 함께** 쓰면 한쪽에 설치하고 다른 쪽은 디렉터리 심볼릭 링크로 잇습니다.
 
   ```bash
   mkdir -p "$PROJECT/.agents/skills"
@@ -112,7 +113,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 
 실행기는 자기 위치에서 프로젝트 루트를 찾습니다. 스킬 폴더가 `<루트>/.claude/skills/`, `<루트>/.agents/skills/`, `<루트>/skills/` 아래에 있으면 그 `<루트>`입니다. 그 밖의 자리에 두었으면 환경 변수 `PM_PROJECT_ROOT`로 루트를 알려 줍니다.
 
-같은 기능의 Rust판(2.x)은 `logic-rust` 브랜치에 있습니다. 이 판 1.2.0의 기능은 Rust판 2.3.0과 같습니다(캠페인 일시정지·재개 `pause`·`resume`, 사람의 답을 기다린 구간과 일시정지 구간을 뺀 단계 시간 예산, 답을 기다리는 cell이 있어도 같은 묶음의 다른 cell 단계는 계속, 재개 때 새 선행 조건을 기다리는 `blocked_by`, 묶음의 `provides`와 cell의 `requires`로 보는 환경 배치, lint의 위임 작업 폴더 건너뛰기).
+같은 기능의 Rust판(2.x)은 `logic-rust` 브랜치에 있습니다. 이 판 1.4.0의 기능은 Rust판 2.4.0과 같습니다(셀 종류 `type`·`type_enforced`·`type set/backfill`, 항목 단위 `verify plan`/`verify close`, 줄 단위 실측 커버리지 ∩ `git diff`·`deps`·`deps_root` 3단 재사용, 오버레이 파일별 비교, 계획 밖 항목 거부, 커버리지 sidecar·결정론 색인 `index rebuild`·`history`·`receipts import`, `gate run` verify 셀 연계, Antigravity CLI 종료 훅 `agy`·`init --harness all`).
 
 ## 설치 여정 2: campaigns/와 종료 훅 깔기
 
@@ -125,8 +126,8 @@ python3 -B .claude/skills/progress-monitor/scripts/check_campaign.py     # 틀 �
 ```
 
 - `--apply`는 `campaigns/README.md`와 `campaigns/_template/`를 만듭니다. **이미 있는 파일은 고치지 않고** `kept`로 보고합니다. 여러 번 불러도 같습니다.
-- 종료 훅 파일(`.claude/settings.local.json`, `.codex/hooks.json`)은 **없을 때만** 만듭니다. 파일이 있으면 고치지 않고 넣을 조각(`snippet`)을 출력합니다. 그 조각의 `Stop` 항목을 직접 더하세요. 이미 훅이 있으면 `present`로 보고합니다.
-- 한 하네스만 쓰면 `--harness claude` 또는 `--harness codex`를 줍니다. 기본은 둘 다입니다.
+- 종료 훅 파일(`.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`)은 **없을 때만** 만듭니다. 파일이 있으면 고치지 않고 넣을 조각(`snippet`)을 출력합니다. 그 조각의 `Stop` 항목을 직접 더하세요. 이미 훅이 있으면 `present`로 보고합니다.
+- 기본 `--harness both`는 Claude Code와 Codex 두 파일만 다룹니다. 한 하네스만 쓰면 `--harness claude`·`codex`·`agy`, 세 하네스를 모두 깔려면 `--harness all`을 줍니다.
 - 출력의 `ignore_hint`는 캠페인 인스턴스를 Git에서 빼는 `.gitignore` 예시입니다. 필요하면 직접 더합니다. `init`은 `.gitignore`를 건드리지 않습니다.
 - Codex는 신뢰한 프로젝트의 훅만 읽습니다. 처음에는 하네스의 훅 검토 화면에서 확인해야 합니다. 형식과 확인 절차는 `references/hooks.md`에 있습니다.
 
@@ -145,13 +146,14 @@ python3 -B .claude/skills/progress-monitor/scripts/check_campaign.py     # 틀 �
 
 | 무리 | 명령 |
 |---|---|
-| 설치 | `init [--harness claude\|codex\|both] [--apply]` |
+| 설치 | `init [--harness claude\|codex\|agy\|both\|all] [--apply]` |
 | 열기와 보기 | `open`, `pause --reason`, `resume <camp-id> --reason`, `status`, `metrics`, `brief` |
 | 단계 | `phase start\|close\|retry <cell> <phase>` |
 | 검증 | `gate run <group>`, `gate reopen`, `final run`, `check invalidate`, `check run` |
+| 항목 검증·이력 | `type set\|backfill`, `verify plan\|close`, `index rebuild`, `history`, `receipts import` |
 | 방향 조정 | `cell add\|cancel\|move\|reopen\|stop\|resume\|close`, `explore open\|close` |
 | 검토와 사람 | `review record`, `cell close [--accept-ref]`, `hitl open\|answer`, `event` |
-| 훅 | `stop-hook --harness claude\|codex`, `monitor reset` |
+| 훅 | `stop-hook --harness claude\|codex\|agy`, `monitor reset` |
 
 언제 무엇을 부르는지는 `SKILL.md`, 파일 형식은 `campaigns/README.md`(패키지 사본 `assets/campaigns/README.md`)가 정본입니다.
 
@@ -161,7 +163,7 @@ python3 -B .claude/skills/progress-monitor/scripts/check_campaign.py     # 틀 �
 progress-monitor/
 ├─ SKILL.md                 운영 규칙(언제 무엇을 하는가)과 명령
 ├─ README.md · LICENSE · PACKAGE_MANIFEST.json
-├─ references/              gate.md · monitor.md · direction.md · hooks.md · contract.md
+├─ references/              gate.md · verify.md · monitor.md · direction.md · hooks.md · contract.md
 ├─ scripts/
 │  ├─ pm.py                 실행기 (init 포함)
 │  ├─ check_campaign.py     틀·인스턴스 형식 검사(읽기만 함, 자체 음성 대조 포함)
