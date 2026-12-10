@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1427,6 +1428,534 @@ class LintTests(unittest.TestCase):
         report = sb.assert_lint(code=1)                                 # the same text in the cell folder is caught
         self.assertEqual([(f["rule"], f["path"]) for f in report["findings"]],
                          [("placeholder-left", "cells/a1/note.md")])
+
+
+class CellTypeTests(unittest.TestCase):
+    """Cell types, type_enforced, type set/backfill, and check_campaign type rules."""
+
+    def test_type_enforced_cell_add_and_contradictions(self):
+        sb = Sandbox(self)
+        sb.edit_decl(lambda d: (d.update(type_enforced=True),
+                                [c.update(type="build") for c in d["cells"]]))
+        err = sb.no("cell", "add", sb.spec("a3", "g-a"), code=2)
+        self.assertIn("cell-type-required", err["error"])
+        bad = sb.no("cell", "add", sb.spec("a3", "g-a", type="bogus"), code=2)
+        self.assertIn("spec.type", bad["error"])
+
+        diag_bad = sb.no("cell", "add", sb.spec("d1", "g-a", type="diagnose",
+                                                run={"plan": {"catalog": "cat.json"}}))
+        self.assertEqual(diag_bad["refused"], "cell-type-contradiction")
+        meas_bad = sb.no("cell", "add", sb.spec("m1", "g-a", type="measure",
+                                                run={"kind": "functional"}))
+        self.assertEqual(meas_bad["refused"], "cell-type-contradiction")
+
+        added = sb.ok("cell", "add", sb.spec("a3", "g-a", type="verify"))
+        self.assertEqual(added["type"], "verify")
+        self.assertEqual(sb.cell("a3")["type"], "verify")
+        self.assertEqual(sb.events("cell-add")[-1]["type"], "verify")
+        status_cell = next(c for c in sb.ok("status")["cells"] if c["cell"] == "a3")
+        self.assertEqual(status_cell["type"], "verify")
+        sb.assert_lint()
+
+    def test_type_set_and_backfill(self):
+        sb = Sandbox(self)
+        sb.ok("cell", "add", sb.spec("diag-net", "g-a"))
+        sb.ok("cell", "add", sb.spec("perf-1", "g-b", run={"kind": "measure"}))
+        sb.ok("cell", "add", sb.spec("func-1", "g-b", run={"kind": "functional"}))
+
+        dry = sb.ok("type", "backfill")
+        self.assertEqual(dry["mode"], "dry-run")
+        self.assertEqual(dry["applied"], 0)
+        proposed_map = {p["cell"]: p["type"] for p in dry["proposed"]}
+        self.assertEqual(proposed_map["a1"], "build")
+        self.assertEqual(proposed_map["perf-1"], "measure")
+        self.assertEqual(proposed_map["func-1"], "verify")
+        self.assertNotIn("diag-net", proposed_map)
+        self.assertEqual([r["cell"] for r in dry["review_candidates"]], ["diag-net"])
+        self.assertNotIn("type", sb.cell("a1"))
+
+        applied = sb.ok("type", "backfill", "--apply")
+        self.assertEqual(applied["mode"], "apply")
+        self.assertEqual(applied["applied"], len(proposed_map))
+        self.assertEqual(sb.cell("a1")["type"], "build")
+        self.assertEqual(sb.cell("perf-1")["type"], "measure")
+        self.assertEqual(sb.cell("func-1")["type"], "verify")
+        self.assertNotIn("type", sb.cell("diag-net"))
+        self.assertEqual(len(sb.events("type-backfill")), 1)
+
+        sb.ok("type", "set", "diag-net", "diagnose", "--reason", "confirmed diagnostic cell")
+        self.assertEqual(sb.cell("diag-net")["type"], "diagnose")
+        self.assertEqual(sb.events("cell-type-set")[-1]["to"], "diagnose")
+
+        sb.set_group("g-b", [])
+        refused = sb.no("type", "set", "b1", "verify", "--reason", "no checks or run")
+        self.assertEqual(refused["refused"], "cell-type-contradiction")
+
+        sb.edit_decl(lambda d: d.update(type_enforced=True))
+        sb.assert_lint()
+
+
+class VerifyPlanCloseTests(unittest.TestCase):
+    """verify plan/close, 3-tier coverage/deps, overlay comparison, unexpected-items, accepted/flaky."""
+
+    def setup_verify_sandbox(self) -> tuple[Sandbox, dict]:
+        sb = Sandbox(self)
+        sb.commit("src/mod_a.py", "def f1():\n    return 1\n\ndef f2():\n    return 2\n", "add mod_a")
+        sb.commit("src/mod_b.py", "def g1():\n    return 10\n", "add mod_b")
+        sb.commit("src/mod_c.py", "def h1():\n    return 100\n", "add mod_c")
+        sb.commit("tests/test_a.py", "assert True\n", "add test_a")
+        sb.commit("harness/runner.py", "print('runner')\n", "add runner")
+        catalog = {
+            "items": [
+                {"id": "item.cov", "layer": "core", "applies": ["1.0", "2.0"], "mode": "fast",
+                 "test_code": "tests/test_a.py"},
+                {"id": "item.dep", "layer": "core", "applies": "any", "mode": "fast",
+                 "deps": ["src/mod_b.py"], "test_code": "tests/test_a.py"},
+                {"id": "item.root", "layer": "core", "applies": "any", "mode": "fast"},
+                {"id": "item.flaky", "layer": "core", "applies": "any", "flaky": True},
+                {"id": "item.inactive", "layer": "core", "applies": "any", "active": False},
+                {"id": "item.wrong_layer", "layer": "other", "applies": "any"},
+                {"id": "item.wrong_ver", "layer": "core", "applies": ["3.0"]},
+                {"id": "item.filtered_mode", "layer": "core", "applies": "any", "mode": "slow"},
+            ]
+        }
+        sb.commit("catalog.json", json.dumps(catalog, indent=2) + "\n", "add catalog")
+        plan_cfg = {
+            "catalog": "catalog.json",
+            "layer": "core",
+            "version": "1.0",
+            "deps_root": "src",
+            "harness_paths": ["harness/runner.py"],
+            "common_axes": {"suite": "smoke", "allowed_modes": ["fast"]},
+            "axis_filters": {"mode": "allowed_modes"},
+            "arms": [{"arm": "arm1", "axes": {"profile": "p1"}}],
+            "pass_equivalents": ["EQUIV_OK"],
+            "accepted": [{"item": "item.dep", "axes": {"profile": "p1"}, "quote": "known issue", "ref": "plan §2"}],
+        }
+        sb.set_cell("b1", type="verify", run={"kind": "functional", "plan": plan_cfg})
+        sb.set_cell("a1", type="build")
+        return sb, plan_cfg
+
+    def test_verify_eligibility_and_filtering(self):
+        sb, _ = self.setup_verify_sandbox()
+        refused = sb.no("verify", "plan", "a1")
+        self.assertEqual(refused["refused"], "cell-not-verify")
+
+        res = sb.ok("verify", "plan", "b1")
+        self.assertFalse(res["reused_all"])
+        item_ids = [r["item"] for r in res["items"]]
+        self.assertEqual(item_ids, ["item.cov", "item.dep", "item.root", "item.flaky"])
+        by_id = {r["item"]: r for r in res["items"]}
+        self.assertEqual(by_id["item.cov"]["axes"], {"suite": "smoke", "profile": "p1"})
+        self.assertEqual(by_id["item.flaky"]["disposition"], "flaky-run")
+        self.assertEqual(by_id["item.cov"]["disposition"], "run")
+        self.assertEqual(by_id["item.cov"]["why"], ["no-prior-result"])
+        self.assertEqual(by_id["item.dep"]["accepted"], {"quote": "known issue", "ref": "plan §2"})
+
+        arm_file = sb.read(sb.inst / res["arm_files"]["arm1"])
+        self.assertEqual([i["id"] for i in arm_file["items"]], item_ids)
+
+    def test_three_tier_reuse_coverage_insertion_add_delete_and_full(self):
+        sb, _ = self.setup_verify_sandbox()
+        sb.edit_decl(lambda d: next(c for c in d["cells"] if c["cell"] == "b1")["run"]["plan"].update(
+            accepted=[], flaky=[]))
+        # Remove item.flaky by marking it inactive in a new commit for deterministic reused_all test
+        cat = json.loads((sb.target / "catalog.json").read_text(encoding="utf-8"))
+        for entry in cat["items"]:
+            if entry["id"] == "item.flaky":
+                entry["active"] = False
+        sb.commit("catalog.json", json.dumps(cat, indent=2) + "\n", "disable flaky for tier test")
+
+        p1 = sb.ok("verify", "plan", "b1")
+        self.assertEqual(p1["counts"]["to_run"], 3)
+
+        out1 = sb.tmp / "out1"
+        out1.mkdir()
+        sb.write(out1 / "items.json", {
+            "env": {"host": "node-1", "driver": "1.0"},
+            "items": [
+                {"item": "item.cov", "result": "EQUIV_OK"},
+                {"item": "item.dep", "result": "PASS"},
+                {"item": "item.root", "result": "FAIL"},
+            ],
+        })
+        sb.write(out1 / "coverage.json", {
+            "items": {
+                "item.cov": {"status": "complete", "files": {"src/mod_a.py": [1, 2]}},
+                "item.dep": {"status": "partial", "files": {"src/mod_b.py": [1]}},
+            }
+        })
+        c1 = sb.ok("verify", "close", "b1", "--out", str(out1), "--ref", "runs/r1.md")
+        self.assertEqual(c1["result"], "FAIL")
+        self.assertIsNotNone(c1["coverage_sidecar"])
+        cov_doc = sb.read(sb.inst / c1["coverage_sidecar"])
+        self.assertEqual(cov_doc["items"]["arm1::item.cov"]["files"]["src/mod_a.py"], [[1, 2]])
+
+        # Edit uncovered line 5 of src/mod_a.py: item.cov reused (Tier 1), item.dep reused (Tier 2),
+        # item.root runs (Tier 3 deps_root changed)
+        sb.commit("src/mod_a.py", "def f1():\n    return 1\n\ndef f2():\n    return 222\n", "edit uncovered line")
+        p2 = sb.ok("verify", "plan", "b1")
+        by_id = {r["item"]: r for r in p2["items"]}
+        self.assertEqual(by_id["item.cov"]["disposition"], "reused")
+        self.assertEqual(by_id["item.dep"]["disposition"], "reused")
+        self.assertEqual(by_id["item.root"]["disposition"], "run")
+        self.assertTrue(by_id["item.root"]["why"][0].startswith("deps-root-changed:"))
+
+        # Close p2 (only item.root runs and passes now)
+        out2 = sb.tmp / "out2"
+        out2.mkdir()
+        sb.write(out2 / "items.json", {"items": [{"item": "item.root", "result": "PASS"}]})
+        c2 = sb.ok("verify", "close", "b1", "--out", str(out2), "--ref", "runs/r2.md")
+        self.assertEqual(c2["result"], "PASS")
+
+        # Same commit -> reused_all: true, can close without --out
+        p3 = sb.ok("verify", "plan", "b1")
+        self.assertTrue(p3["reused_all"])
+        self.assertEqual({r["disposition"] for r in p3["items"]}, {"reused"})
+        c3 = sb.ok("verify", "close", "b1", "--ref", "runs/r3-reused.md")
+        self.assertEqual(c3["result"], "PASS")
+
+        # Pure insertion right after line 2 (old_count == 0, adjacent to covered line 2) -> item.cov must run!
+        sb.commit("src/mod_a.py", "def f1():\n    return 1\n    # inserted\n\ndef f2():\n    return 222\n",
+                  "pure insertion adjacent to covered line 2")
+        p4 = sb.ok("verify", "plan", "b1")
+        by_id4 = {r["item"]: r for r in p4["items"]}
+        self.assertEqual(by_id4["item.cov"]["disposition"], "run")
+        self.assertTrue(by_id4["item.cov"]["why"][0].startswith("covered-line: src/mod_a.py:"))
+        self.assertEqual(by_id4["item.dep"]["disposition"], "reused")
+
+        # Edit src/mod_b.py -> Tier 2 dep-changed triggers item.dep
+        sb.commit("src/mod_b.py", "def g1():\n    return 99\n", "edit mod_b")
+        p5 = sb.ok("verify", "plan", "b1")
+        by_id5 = {r["item"]: r for r in p5["items"]}
+        self.assertEqual(by_id5["item.dep"]["disposition"], "run")
+        self.assertEqual(by_id5["item.dep"]["why"], ["dep-changed: src/mod_b.py"])
+
+        # Add new file under src -> Tier 1 conservatively triggers file-added-or-deleted
+        sb.commit("src/new_file.py", "X = 1\n", "add new file under deps_root")
+        p6 = sb.ok("verify", "plan", "b1")
+        by_id6 = {r["item"]: r for r in p6["items"]}
+        self.assertEqual(by_id6["item.cov"]["disposition"], "run")
+        self.assertEqual(by_id6["item.cov"]["why"], ["file-added-or-deleted: src/new_file.py"])
+
+        # --full forces all items to run
+        p_full = sb.ok("verify", "plan", "b1", "--full", "--reason", "release check")
+        self.assertEqual(p_full["counts"]["run"], 3)
+        self.assertEqual(p_full["items"][0]["why"], ["forced-full: release check"])
+
+    def test_overlay_dir_and_tar_ignore_fields_and_close_mismatch(self):
+        sb, _ = self.setup_verify_sandbox()
+        cat = {"items": [{"id": "item.ov", "layer": "core", "applies": "any", "deps": ["src/mod_a.py"]}]}
+        sb.commit("catalog.json", json.dumps(cat, indent=2) + "\n", "single item catalog")
+        sb.edit_decl(lambda d: next(c for c in d["cells"] if c["cell"] == "b1")["run"]["plan"].update(
+            overlay_ignore_fields={"meta/info.json": ["label", "build.stamp"]}, accepted=[]))
+
+        ov1 = sb.tmp / "ov1"
+        (ov1 / "meta").mkdir(parents=True)
+        (ov1 / "meta" / "info.json").write_text(
+            json.dumps({"label": "rc1", "build": {"stamp": "t1", "abi": 1}}), encoding="utf-8")
+        (ov1 / "bin.dat").write_bytes(b"\x00\x01\x02")
+
+        p1 = sb.ok("verify", "plan", "b1", "--overlay-ref", str(ov1))
+        self.assertEqual(p1["counts"]["to_run"], 1)
+        out1 = sb.tmp / "out_ov1"
+        out1.mkdir()
+        sb.write(out1 / "items.json", {"items": [{"item": "item.ov", "result": "PASS"}]})
+        sb.ok("verify", "close", "b1", "--out", str(out1), "--ref", "runs/ov1.md")
+
+        # Tar archive with only ignored fields changed -> reused!
+        ov2_dir = sb.tmp / "ov2_src"
+        (ov2_dir / "meta").mkdir(parents=True)
+        (ov2_dir / "meta" / "info.json").write_text(
+            json.dumps({"label": "rc2", "build": {"stamp": "t2", "abi": 1}}), encoding="utf-8")
+        (ov2_dir / "bin.dat").write_bytes(b"\x00\x01\x02")
+        ov2_tar = sb.tmp / "ov2.tar.gz"
+        with tarfile.open(ov2_tar, "w:gz") as tf:
+            tf.add(ov2_dir / "meta" / "info.json", arcname="meta/info.json")
+            tf.add(ov2_dir / "bin.dat", arcname="bin.dat")
+
+        p2 = sb.ok("verify", "plan", "b1", "--overlay-ref", str(ov2_tar))
+        self.assertTrue(p2["reused_all"])
+        self.assertEqual(p2["items"][0]["disposition"], "reused")
+
+        # Non-ignored binary change -> run with overlay-changed
+        ov3 = sb.tmp / "ov3"
+        (ov3 / "meta").mkdir(parents=True)
+        (ov3 / "meta" / "info.json").write_text(
+            json.dumps({"label": "rc3", "build": {"stamp": "t3", "abi": 1}}), encoding="utf-8")
+        (ov3 / "bin.dat").write_bytes(b"\x00\x01\xff")
+        p3 = sb.ok("verify", "plan", "b1", "--overlay-ref", str(ov3))
+        self.assertFalse(p3["reused_all"])
+        self.assertEqual(p3["items"][0]["why"], ["overlay-changed: bin.dat"])
+
+        # Plan without overlay_ref, then close with mismatched overlay -> ERROR (overlay-mismatch),
+        # and next plan schedules run!
+        p4 = sb.ok("verify", "plan", "b1")
+        self.assertTrue(p4["reused_all"])
+        out4 = sb.tmp / "out_ov4"
+        shutil.copytree(ov3, out4 / "overlay")
+        c4 = sb.ok("verify", "close", "b1", "--out", str(out4), "--ref", "runs/ov4.md")
+        self.assertEqual(c4["result"], "ERROR")
+        rec4 = sb.read(sb.inst / c4["receipt"])
+        self.assertEqual(rec4["items"][0]["error"], "overlay-mismatch")
+        p5 = sb.ok("verify", "plan", "b1")
+        self.assertFalse(p5["reused_all"])
+        self.assertEqual(p5["items"][0]["disposition"], "run")
+        self.assertIn("overlay-mismatch", p5["items"][0]["why"][0])
+
+    def test_unexpected_items_refused_and_allow_extra_and_accepted_verdict(self):
+        sb, _ = self.setup_verify_sandbox()
+        cat = {"items": [{"id": "item.dep", "layer": "core", "applies": "any", "deps": ["src/mod_b.py"]}]}
+        sb.commit("catalog.json", json.dumps(cat, indent=2) + "\n", "single dep catalog")
+        sb.ok("verify", "plan", "b1")
+
+        out = sb.tmp / "out_extra"
+        out.mkdir()
+        sb.write(out / "items.json", {"items": [
+            {"item": "item.dep", "result": "FAIL"},
+            {"item": "item.rogue", "result": "PASS"},
+        ]})
+        refused = sb.no("verify", "close", "b1", "--out", str(out), "--ref", "runs/e1.md")
+        self.assertEqual(refused["refused"], "unexpected-items")
+
+        # --allow-extra succeeds; item.dep FAIL is accepted -> cell PASS; item.rogue is extra (reusable=False)
+        closed = sb.ok("verify", "close", "b1", "--out", str(out), "--ref", "runs/e1.md", "--allow-extra")
+        self.assertEqual(closed["result"], "PASS")
+        self.assertEqual(closed["extra_items"], 1)
+        rec = sb.read(sb.inst / closed["receipt"])
+        self.assertFalse(rec["extra_items"][0]["reusable"])
+
+        # Subsequent plan inherits FAIL on item.dep (still with accepted overlay)
+        p2 = sb.ok("verify", "plan", "b1")
+        self.assertEqual(p2["items"][0]["disposition"], "inherited-fail")
+        self.assertIsNotNone(p2["items"][0]["accepted"])
+
+    def test_multi_arm_distinct_harness_commit_and_no_change_basis(self):
+        sb = Sandbox(self)
+        sb.commit("src/mod.py", "X = 1\n", "init src")
+        sb.commit("tests/t1.py", "assert 1\n", "init test")
+        cat = {"items": [{"id": "it.nb", "layer": "core", "applies": "any", "test_code": "tests/t1.py"}]}
+        sb.commit("catalog.json", json.dumps(cat, indent=2) + "\n", "add catalog")
+        harness_rev = sb.git("rev-parse", "HEAD")
+
+        plan_cfg = {
+            "catalog": "catalog.json",
+            "layer": "core",
+            "harness_commit": harness_rev,
+            "arms": [
+                {"arm": "arm-a", "axes": {"variant": "a"}},
+                {"arm": "arm-b", "axes": {"variant": "b"}},
+            ],
+            "flaky": ["arm-b:it.nb"],
+        }
+        sb.set_cell("b1", type="verify", run={"kind": "functional", "plan": plan_cfg})
+        p1 = sb.ok("verify", "plan", "b1")
+        by_arm = {r["arm"]: r for r in p1["items"]}
+        self.assertEqual(by_arm["arm-a"]["disposition"], "run")
+        self.assertEqual(by_arm["arm-b"]["disposition"], "flaky-run")
+
+        out1 = sb.tmp / "multi_out1"
+        for arm in ("arm-a", "arm-b"):
+            (out1 / arm).mkdir(parents=True)
+            sb.write(out1 / arm / "items.json", {"items": [{"item": "it.nb", "result": "PASS"}]})
+        c1 = sb.ok("verify", "close", "b1", "--out", str(out1), "--ref", "runs/m1.md")
+        self.assertEqual(c1["result"], "PASS")
+
+        # Same source commit: arm-a reused (no items.json needed for arm-a on close!), arm-b flaky-run
+        p2 = sb.ok("verify", "plan", "b1")
+        by_arm2 = {r["arm"]: r for r in p2["items"]}
+        self.assertEqual(by_arm2["arm-a"]["disposition"], "reused")
+        self.assertEqual(by_arm2["arm-b"]["disposition"], "flaky-run")
+        out2 = sb.tmp / "multi_out2"
+        (out2 / "arm-b").mkdir(parents=True)
+        sb.write(out2 / "arm-b" / "items.json", {"items": [{"item": "it.nb", "result": "PASS"}]})
+        c2 = sb.ok("verify", "close", "b1", "--out", str(out2), "--ref", "runs/m2.md")
+        self.assertEqual(c2["result"], "PASS")
+
+        # Move source_commit forward while harness_commit stays pinned: no coverage/deps/deps_root -> no-change-basis
+        sb.commit("src/mod.py", "X = 2\n", "change src")
+        p3 = sb.ok("verify", "plan", "b1")
+        by_arm3 = {r["arm"]: r for r in p3["items"]}
+        self.assertEqual(by_arm3["arm-a"]["disposition"], "run")
+        self.assertEqual(by_arm3["arm-a"]["why"], ["no-change-basis"])
+        self.assertEqual(p3["harness_commit"], harness_rev)
+        self.assertNotEqual(p3["source_commit"], harness_rev)
+
+        # Updating harness_commit after modifying test_code changes item_key_sha256 -> no-prior-result
+        sb.commit("tests/t1.py", "assert 2\n", "change test code")
+        p4 = sb.ok("verify", "plan", "b1", "--harness-commit", "HEAD")
+        by_arm4 = {r["arm"]: r for r in p4["items"]}
+        self.assertEqual(by_arm4["arm-a"]["why"], ["no-prior-result"])
+
+
+class VerifyIntegrationTests(unittest.TestCase):
+    """index rebuild, history, receipts import + manifest, and gate run integration."""
+
+    def setup_repo(self) -> Sandbox:
+        sb = Sandbox(self)
+        sb.commit("src/core.py", "VAL = 1\n", "add core")
+        cat = {"items": [{"id": "it.one", "layer": "core", "applies": "any", "deps": ["src/core.py"]}]}
+        sb.commit("catalog.json", json.dumps(cat, indent=2) + "\n", "add catalog")
+        return sb
+
+    def test_receipts_import_manifest_index_rebuild_and_history(self):
+        sb = self.setup_repo()
+        plan_cfg = {
+            "catalog": "catalog.json", "layer": "core", "deps_root": "src",
+            "arms": [{"arm": "a", "axes": {"runner": "v2"}}],
+        }
+        sb.set_cell("b1", type="verify", run={"kind": "functional", "plan": plan_cfg})
+
+        seed_out = sb.tmp / "seed_out"
+        seed_out.mkdir()
+        items_path = seed_out / "items.json"
+        sb.write(items_path, {"items": [{"item": "it.one", "result": "PASS"}]})
+        manifest = sb.tmp / "MANIFEST.sha256"
+        manifest.write_text(f"{pm.file_sha256(items_path)}  items.json\n", encoding="utf-8")
+
+        imp = sb.ok("receipts", "import", "b1", "--out", str(seed_out), "--ref", "runs/seed.md",
+                    "--manifest", str(manifest), "--manifest-root", str(seed_out))
+        self.assertTrue(imp["imported"])
+        self.assertEqual(imp["result"], "PASS")
+
+        # Tampered manifest is refused
+        manifest.write_text("0" * 64 + "  items.json\n", encoding="utf-8")
+        bad = sb.no("receipts", "import", "b1", "--out", str(seed_out), "--ref", "runs/seed2.md",
+                    "--manifest", str(manifest), "--manifest-root", str(seed_out))
+        self.assertEqual(bad["refused"], "manifest-mismatch")
+
+        # Subsequent verify plan reuses imported seed result via Tier 2 deps!
+        p1 = sb.ok("verify", "plan", "b1")
+        self.assertTrue(p1["reused_all"])
+        self.assertEqual(p1["items"][0]["disposition"], "reused")
+
+        # Delete index, history auto-rebuilds and filters by axis and cell
+        idx = sb.inst / "receipts-index.jsonl"
+        self.assertTrue(idx.is_file())
+        idx.unlink()
+        hist = sb.ok("history", "--item", "it.one", "--axis", "runner=v2", "--cell", "b1")
+        self.assertEqual(hist["count"], 1)
+        self.assertTrue(hist["entries"][0]["imported"])
+        self.assertTrue(idx.is_file())
+
+        rebuilt = sb.ok("index", "rebuild")
+        self.assertEqual(rebuilt["entries"], 1)
+
+    def test_gate_run_local_verify_cmd_and_external_verify_cell(self):
+        sb = self.setup_repo()
+        counter = sb.tmp / "run_count.txt"
+        runner_script = sb.tmp / "local_runner.py"
+        runner_script.write_text(
+            "import json, os\n"
+            "from pathlib import Path\n"
+            f"cnt = Path({str(counter)!r})\n"
+            "cnt.write_text(str(int(cnt.read_text()) + 1 if cnt.exists() else 1))\n"
+            "out = Path(os.environ['PM_VERIFY_OUT'])\n"
+            "plan = json.loads(Path(os.environ['PM_VERIFY_PLAN']).read_text())\n"
+            "to_run = [r['item'] for r in plan['items'] if r['disposition'] in ('run', 'flaky-run')]\n"
+            "(out / 'items.json').write_text(json.dumps({'items': [{'item': i, 'result': 'PASS'} for i in to_run]}))\n",
+            encoding="utf-8",
+        )
+        plan_cfg = {"catalog": "catalog.json", "layer": "core", "deps_root": "src",
+                    "arms": [{"arm": "a", "axes": {}}]}
+        sb.set_group("g-b", [])
+        sb.set_cell("b1", type="verify", run={"kind": "functional",
+                                              "cmd": f"{sys.executable} -B {runner_script}",
+                                              "plan": plan_cfg})
+        sb.finish("b1")
+
+        # First gate run executes local runner once and passes even with empty group.checks
+        g1 = sb.ok("gate", "run", "g-b")
+        self.assertEqual(g1["state"], "passed")
+        self.assertEqual(counter.read_text(), "1")
+        self.assertEqual(sb.cell("b1")["state"], "closed")
+        sb.assert_lint()
+
+        # Reopen gate and run again with unchanged code -> reused-all skips local runner!
+        sb.ok("gate", "reopen", "g-b", "--reason", "recheck")
+        g2 = sb.ok("gate", "run", "g-b")
+        self.assertEqual(g2["state"], "passed")
+        self.assertEqual(counter.read_text(), "1")
+        self.assertEqual(g2["checks"][0]["reason"], "reused-all")
+        sb.assert_lint()
+
+        # External runner cell (no run.cmd): missing receipt keeps gate pending, standing receipt passes
+        sb.ok("gate", "reopen", "g-b", "--reason", "switch external")
+        sb.set_cell("b1", type="verify", run={"kind": "functional", "plan": plan_cfg})
+        sb.commit("src/core.py", "VAL = 2\n", "move head so old receipt does not match")
+        pending = sb.no("gate", "run", "g-b")
+        self.assertEqual(pending["refused"], "gate-pending")
+        self.assertEqual(pending["checks"][0]["reason"], "no-verify-receipt")
+
+        sb.ok("verify", "plan", "b1")
+        ext_out = sb.tmp / "ext_out"
+        ext_out.mkdir()
+        sb.write(ext_out / "items.json", {"items": [{"item": "it.one", "result": "PASS"}]})
+        sb.ok("verify", "close", "b1", "--out", str(ext_out), "--ref", "runs/ext.md")
+        g3 = sb.ok("gate", "run", "g-b")
+        self.assertEqual(g3["state"], "passed")
+        sb.assert_lint()
+
+
+class AgyHookTests(unittest.TestCase):
+    """Antigravity CLI stop-hook contract and init --harness agy|all."""
+
+    def test_agy_stop_hook_contract(self):
+        sb = Sandbox(self)
+        # Non-NO_TOOL_CALL termination does not bind session and emits {}
+        code, data = sb.pm("stop-hook", "--harness", "agy",
+                           stdin=json.dumps({"conversationId": "c1", "terminationReason": "USER_CANCELED"}))
+        self.assertEqual((code, data), (0, {}))
+        self.assertIsNone(sb.monitor()["session"])
+
+        # fullyIdle: false treated as background work -> {}
+        code, data = sb.pm("stop-hook", "--harness", "agy",
+                           stdin=json.dumps({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL",
+                                             "fullyIdle": False}))
+        self.assertEqual((code, data), (0, {}))
+        self.assertEqual(sb.monitor()["session"], "c1")
+
+        # Idle with actionable work -> continue
+        code, data = sb.pm("stop-hook", "--harness", "agy",
+                           stdin=json.dumps({"conversationId": "c1", "terminationReason": "NO_TOOL_CALL",
+                                             "fullyIdle": True}))
+        self.assertEqual(code, 0)
+        self.assertEqual(data["decision"], "continue")
+        self.assertIn("phase start", data["reason"])
+
+        # Other conversationId -> {}
+        code, data = sb.pm("stop-hook", "--harness", "agy",
+                           stdin=json.dumps({"conversationId": "c2", "terminationReason": "NO_TOOL_CALL"}))
+        self.assertEqual((code, data), (0, {}))
+
+        # No ACTIVE -> {}
+        (sb.base / "ACTIVE").unlink()
+        code, data = sb.pm("stop-hook", "--harness", "agy",
+                           stdin=json.dumps({"conversationId": "c1"}))
+        self.assertEqual((code, data), (0, {}))
+
+    def test_init_agy_both_and_all(self):
+        project = Path(tempfile.mkdtemp(prefix="pm-init-agy-"))
+        self.addCleanup(shutil.rmtree, project, ignore_errors=True)
+        env = {**os.environ, "PM_PROJECT_ROOT": str(project)}
+        # both keeps claude+codex only
+        res_both = subprocess.run([sys.executable, "-B", str(SCRIPT), "init", "--harness", "both"],
+                                  capture_output=True, text=True, env=env, check=True)
+        both_data = json.loads(res_both.stdout)
+        self.assertEqual([h["harness"] for h in both_data["hooks"]], ["claude", "codex"])
+
+        # all creates claude, codex, and agy (.agents/hooks.json)
+        res_all = subprocess.run([sys.executable, "-B", str(SCRIPT), "init", "--harness", "all", "--apply"],
+                                 capture_output=True, text=True, env=env, check=True)
+        all_data = json.loads(res_all.stdout)
+        self.assertEqual([h["harness"] for h in all_data["hooks"]], ["claude", "codex", "agy"])
+        agy_file = project / ".agents" / "hooks.json"
+        self.assertTrue(agy_file.is_file())
+        agy_cfg = json.loads(agy_file.read_text(encoding="utf-8"))
+        self.assertIn("progress-monitor", agy_cfg)
+        stop_entry = agy_cfg["progress-monitor"]["Stop"][0]
+        self.assertEqual(stop_entry["type"], "command")
+        self.assertIn("stop-hook --harness agy", stop_entry["command"])
 
 
 if __name__ == "__main__":

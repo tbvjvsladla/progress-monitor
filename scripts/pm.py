@@ -7,7 +7,7 @@ keep the main agent going. It never judges acceptance, and it is not a trust
 boundary: the owner of the files can still edit them by hand.
 
 Usage: pm.py [--campaigns <dir>] [--executor <who>] <command> ...
-       pm.py init [--harness claude|codex|both] [--apply]   lay campaigns/ and the Stop hook
+       pm.py init [--harness claude|codex|agy|both|all] [--apply]   lay campaigns/ and the Stop hook
 Exit codes: 0 ok, 1 a check failed or the request was refused, 2 usage or
 unreadable input. `stop-hook` always exits 0.
 
@@ -28,6 +28,7 @@ import re
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -75,6 +76,10 @@ PM = skill_command()
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SECTIONS = ("목표", "확인된 사실", "적용한 변경", "검증", "막다른 길", "남은 계획")
 REVIEW = ("none", "user-request", "high-impact", "judgment")
+CELL_TYPES = ("build", "verify", "diagnose", "measure")
+DIAG_NAME_RE = re.compile(r"(?:^|[-_])(diag|diagnose|debug|probe|investigate)(?:[-_]|$)", re.IGNORECASE)
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
 DEFAULT_BUDGETS = {
     "stall_stops": 2, "stop_block_cap": 6, "stall_retries": 1, "phase_minutes": 90,
     "auto_cells": 5, "forced_reruns_per_check": 1, "forced_reruns_total": 3,
@@ -90,6 +95,7 @@ RESERVED_EVENTS = {
     "gate-reopen", "cell-add", "cell-cancel", "regroup", "cell-reopen", "cell-stop", "cell-resume",
     "cell-close", "review", "review-accept", "hitl", "hitl-answer", "invalidate", "explore-open", "hang",
     "monitor-release", "brief", "campaign-pause", "campaign-resume",
+    "cell-type-set", "type-backfill", "verify-plan", "verify-close", "receipts-import",
 }
 # The events that move a whole campaign; the last one says whether it is open or paused.
 CAMPAIGN_EVENTS = ("campaign-open", "campaign-pause", "campaign-resume")
@@ -167,15 +173,42 @@ def git(root: Path, *args: str) -> tuple[int, str]:
     return done.returncode, done.stdout.strip()
 
 
-def execute(cmd: str, cwd: Path, timeout: float, log_path: Path) -> dict:
+def key_sha256(data: object) -> str:
+    """Deterministic cache/state key identifier for a JSON-serializable object."""
+    encoded = json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 hex digest of a file for external sha256sum manifest verification."""
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def git_blob_id(data: bytes) -> str:
+    """Compute a Git blob object ID from bytes via git hash-object."""
+    done = subprocess.run(["git", "hash-object", "--stdin"], input=data, capture_output=True, timeout=60)
+    if done.returncode != 0:
+        raise Usage(f"git hash-object failed: {done.stderr.decode('utf-8', errors='replace').strip()}")
+    return done.stdout.decode("utf-8").strip()
+
+
+def execute(cmd: str, cwd: Path, timeout: float, log_path: Path, env: dict[str, str] | None = None) -> dict:
     """Run one shell command, keep its output in log_path, and classify the end."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = now()
     code, error = None, None
+    run_env = {**os.environ, **env} if env else None
     try:
         with log_path.open("wb") as log:
             proc = subprocess.Popen(cmd, shell=True, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
-                                    stdin=subprocess.DEVNULL, start_new_session=True)
+                                    stdin=subprocess.DEVNULL, start_new_session=True, env=run_env)
             try:
                 code = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -496,7 +529,7 @@ class Campaign:
                "env": {str(name): os.environ.get(str(name)) for name in check.get("env") or []},
                "inputs": self.input_ids(root, inputs) if why != "not-git" else {str(i): None for i in inputs},
                "host": platform.node(), "env_probe": self.probe(root) if root.is_dir() else {}}
-        digest = hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        digest = key_sha256(key)
         return {"key": key, "sha": digest, "reusable": why is None, "why": why}
 
     # -- hitl bookkeeping
@@ -730,9 +763,14 @@ def cmd_open(camp: Campaign, args) -> dict:
             raise Refused("already-open")
         groups = [g["group"] for g in camp.decl["groups"]]
         ids = [c["id"] for c in camp.decl["checks"]]
+        if "type_enforced" in camp.decl and not isinstance(camp.decl["type_enforced"], bool):
+            raise Usage("campaign.json: type_enforced must be a boolean")
         for cell in camp.cells():
             if cell["group"] not in groups:
                 raise Usage(f"cell {cell['cell']!r} is in unknown group {cell['group']!r}")
+            cell_type = cell.get("type")
+            if cell_type is not None and cell_type not in CELL_TYPES:
+                raise Usage(f"cell {cell['cell']!r} type must be one of {', '.join(CELL_TYPES)}")
             for phase in camp.phases:
                 camp.phase(cell["cell"], phase)
         for group in camp.decl["groups"]:
@@ -1056,13 +1094,16 @@ def cmd_gate_run(camp: Campaign, args) -> dict:
         problems = gate_blockers(camp, group)
         if problems:
             raise Refused("members-not-done", problems=problems)
-        if not names:
+        verify_cells = [c for c in camp.members(group) if is_verify_plan_cell(camp, c)]
+        if not names and not verify_cells:
             raise Refused("no-checks")
         check_force(camp, names, args.force, args.reason)
         members = member_attempts(camp, group)
         gate.update(started=stamp(), ended=None, pid=os.getpid(), runs=gate.get("runs", 0) + 1)
         camp.save_gate(group, gate)
-    results, hitl = run_checks(camp, names, "gate", args.force, args.reason, {"group": group})
+    results, hitl = run_checks(camp, names, "gate", args.force, args.reason, {"group": group}) if names else ([], None)
+    for vcell in verify_cells:
+        results.append(run_gate_verify_cell(camp, group, vcell))
     with camp.lock():
         gate = camp.gate(group)
         state = gate_state(results)
@@ -1282,17 +1323,17 @@ def standing_review(camp: Campaign, name: str) -> tuple[str, dict | None]:
 CLOSABLE = ("clean", "accepted")
 
 
-def ensure_group(camp: Campaign, group: str, checks: list[str] | None) -> list[str] | None:
+def ensure_group(camp: Campaign, group: str, checks: list[str] | None, allow_empty: bool = False) -> list[str] | None:
     if camp.has_group(group):
         return None
     if not NAME.match(group):
         raise Usage(f"group name {group!r} is not a plain file name")
-    if not checks:
+    if not checks and not allow_empty:
         raise Usage(f"group {group!r} is not declared; give its checks")
-    for name in checks:
+    for name in checks or []:
         camp.check(name)
-    camp.decl["groups"].append({"group": group, "checks": list(checks)})
-    return list(checks)
+    camp.decl["groups"].append({"group": group, "checks": list(checks or [])})
+    return list(checks or [])
 
 
 def clear_stalls(camp: Campaign, cell: str | None = None, group: str | None = None, final: bool = False) -> None:
@@ -1340,7 +1381,21 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
         if autos >= camp.budget("auto_cells") + camp.allows("auto-cell-cap"):
             ident = camp.open_hitl("auto-cell-cap", "스스로 만드는 cell이 상한에 닿았다. 하나 더 허용하는가?")
             raise Refused("auto-cell-cap", autos=autos, hitl=ident)
-        created = ensure_group(camp, group, spec.get("group_checks"))
+        cell_type = spec.get("type")
+        if cell_type is not None:
+            if not isinstance(cell_type, str) or cell_type not in CELL_TYPES:
+                raise Usage(f"spec.type must be one of {', '.join(CELL_TYPES)}")
+        elif bool(camp.decl.get("type_enforced", False)):
+            raise Usage("cell-type-required: spec.type is required when type_enforced is true")
+        run_cfg = spec.get("run")
+        if run_cfg is not None and not isinstance(run_cfg, dict):
+            raise Usage("spec.run must be a JSON object")
+        dest_checks = list(camp.group(group)["checks"]) if camp.has_group(group) else list(spec.get("group_checks") or [])
+        contradiction = cell_type_contradiction(cell_type, run_cfg, dest_checks)
+        if contradiction:
+            raise Refused("cell-type-contradiction", cell=name, type=cell_type, reason=contradiction)
+        allow_empty = cell_type == "verify" and isinstance(run_cfg, dict) and isinstance(run_cfg.get("plan"), dict)
+        created = ensure_group(camp, group, spec.get("group_checks"), allow_empty=allow_empty)
         review, base = "none", 0
         if parent:
             review = camp.cell(parent)["review"]
@@ -1359,6 +1414,10 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
                 "by": None})
         entry = {"cell": name, "goal": goal, "group": group, "needs": list(needs), "review": review,
                  "origin": "auto", "parent": parent, "state": "open"}
+        if cell_type is not None:
+            entry["type"] = cell_type
+        if run_cfg is not None:
+            entry["run"] = run_cfg
         if requires:
             entry["requires"] = list(requires)
         if base:
@@ -1366,13 +1425,18 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
         camp.decl["cells"].append(entry)
         camp.save_decl()
         fields = {"cell": name, "group": group, "parent": parent, "review": review, "reason": spec["reason"]}
+        if cell_type is not None:
+            fields["type"] = cell_type
         if created:
             fields["group_checks"] = created
         camp.emit("cell-add", **fields)
         reopened = reopen_gate(camp, group, f"member added: {name}")
         reset_final(camp)
-        return {"ok": True, "cell": name, "group": group, "review": review, "group_created": bool(created),
-                "gate_reopened": reopened}
+        out = {"ok": True, "cell": name, "group": group, "review": review, "group_created": bool(created),
+               "gate_reopened": reopened}
+        if cell_type is not None:
+            out["type"] = cell_type
+        return out
 
 
 def cmd_cell_cancel(camp: Campaign, args) -> dict:
@@ -1617,6 +1681,1379 @@ def cmd_event(camp: Campaign, args) -> dict:
         return {"ok": True, "event": camp.emit(name, **data)}
 
 
+# cell types, verify plan/close, coverage, overlay, index, history, import
+
+def cell_type_contradiction(cell_type: str | None, run_cfg: object, group_checks: list[str]) -> str | None:
+    """Return a contradiction message from the closed list, or None if consistent."""
+    if cell_type is None:
+        return None
+    has_run = isinstance(run_cfg, dict) and bool(run_cfg)
+    has_plan = isinstance(run_cfg, dict) and run_cfg.get("plan") is not None
+    if cell_type == "verify":
+        if not has_run and not group_checks:
+            return "verify cell has neither run nor group checks"
+    elif cell_type == "measure":
+        if run_cfg is not None:
+            if not isinstance(run_cfg, dict) or run_cfg.get("kind") != "measure" or has_plan:
+                return "measure cell run must have kind 'measure' and no run.plan"
+    elif cell_type == "diagnose":
+        if has_plan:
+            return "diagnose cell cannot declare run.plan"
+    return None
+
+
+def is_verify_eligible(camp: Campaign, cell: dict) -> bool:
+    """True when the cell is eligible for verify plan/close."""
+    run_cfg = cell.get("run")
+    has_plan = isinstance(run_cfg, dict) and isinstance(run_cfg.get("plan"), dict)
+    if cell.get("type") == "verify":
+        return True
+    return not bool(camp.decl.get("type_enforced", False)) and cell.get("type") is None and has_plan
+
+
+def is_verify_plan_cell(camp: Campaign, cell: dict) -> bool:
+    """True when the cell is verify-eligible and declares run.plan."""
+    run_cfg = cell.get("run")
+    return is_verify_eligible(camp, cell) and isinstance(run_cfg, dict) and isinstance(run_cfg.get("plan"), dict)
+
+
+def cmd_type_set(camp: Campaign, args) -> dict:
+    if not args.reason or not args.reason.strip():
+        raise Usage("type set needs a non-empty --reason")
+    if args.type not in CELL_TYPES:
+        raise Usage(f"cell type must be one of {', '.join(CELL_TYPES)}")
+    with camp.lock():
+        cell = camp.cell(args.cell)
+        group_checks = list(camp.group(cell["group"])["checks"])
+        problem = cell_type_contradiction(args.type, cell.get("run"), group_checks)
+        if problem:
+            raise Refused("cell-type-contradiction", cell=args.cell, type=args.type, reason=problem)
+        previous = cell.get("type")
+        cell["type"] = args.type
+        camp.save_decl()
+        camp.emit("cell-type-set", cell=args.cell, **{"from": previous, "to": args.type}, reason=args.reason)
+        return {"ok": True, "cell": args.cell, "from": previous, "to": args.type}
+
+
+def cmd_type_backfill(camp: Campaign, args) -> dict:
+    with camp.lock():
+        proposed: list[dict] = []
+        review_candidates: list[dict] = []
+        for cell in camp.cells():
+            if cell.get("type"):
+                continue
+            name = cell["cell"]
+            run_cfg = cell.get("run")
+            group_checks = list(camp.group(cell["group"])["checks"])
+            if isinstance(run_cfg, dict) and run_cfg.get("kind") == "measure":
+                if run_cfg.get("plan") is not None:
+                    review_candidates.append({"cell": name, "suggested": "measure", "reason": "measure-with-plan"})
+                else:
+                    proposed.append({"cell": name, "type": "measure", "reason": "run.kind == measure"})
+            elif isinstance(run_cfg, dict) and (run_cfg.get("kind") == "functional" or run_cfg.get("plan") is not None):
+                proposed.append({"cell": name, "type": "verify", "reason": "run.kind == functional or run.plan"})
+            elif not run_cfg:
+                if DIAG_NAME_RE.search(name):
+                    review_candidates.append({"cell": name, "suggested": "diagnose", "reason": "diagnostic-name-pattern"})
+                else:
+                    proposed.append({"cell": name, "type": "build", "reason": "no-run-default-build"})
+            else:
+                problem = cell_type_contradiction("verify", run_cfg, group_checks)
+                review_candidates.append({"cell": name, "suggested": None,
+                                          "reason": problem or "ambiguous-run"})
+        if args.apply:
+            by_name = {c["cell"]: c for c in camp.decl["cells"]}
+            for item in proposed:
+                by_name[item["cell"]]["type"] = item["type"]
+            camp.save_decl()
+            camp.emit("type-backfill",
+                      applied=[{"cell": p["cell"], "type": p["type"]} for p in proposed],
+                      review_candidates=[r["cell"] for r in review_candidates])
+        return {"ok": True, "mode": "apply" if args.apply else "dry-run", "proposed": proposed,
+                "review_candidates": review_candidates, "applied": len(proposed) if args.apply else 0}
+
+
+def normalize_rel_path(path: str) -> str:
+    cleaned = path.replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.lstrip("/")
+
+
+def git_raw(root: Path, *args: str) -> tuple[int, str]:
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
+    return done.returncode, done.stdout
+
+
+def resolve_commit(root: Path, rev: str) -> str:
+    code, out = git(root, "rev-parse", "--verify", f"{rev}^{{commit}}")
+    if code != 0 or not out:
+        raise Usage(f"cannot resolve git commit {rev!r} in {root}")
+    return out
+
+
+def git_object_id(camp: Campaign, root: Path, commit: str, rel_path: str) -> str | None:
+    rel = normalize_rel_path(rel_path) or "."
+    key = ("obj", str(root), commit, rel)
+    if key not in camp._ids:
+        spec = f"{commit}:./" + ("" if rel == "." else rel)
+        code, out = git(root, "rev-parse", "--verify", "--quiet", spec)
+        camp._ids[key] = out if code == 0 and out else None
+    value = camp._ids[key]
+    return value if isinstance(value, str) else None
+
+
+def load_catalog(root: Path, harness_commit: str, catalog_ref: str) -> list[dict]:
+    if not isinstance(catalog_ref, str) or not catalog_ref.strip():
+        raise Usage("run.plan.catalog must be a non-empty path")
+    path = Path(catalog_ref)
+    if path.is_absolute():
+        raw = read_json(path)
+    else:
+        rel = normalize_rel_path(catalog_ref)
+        code, content = git_raw(root, "show", f"{harness_commit}:{rel}")
+        if code == 0:
+            try:
+                raw = json.loads(content)
+            except json.JSONDecodeError as exc:
+                raise Usage(f"{harness_commit}:{rel}: not JSON ({exc})") from None
+        else:
+            raw = read_json(root / rel)
+    items = raw.get("items") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        raise Usage(f"catalog {catalog_ref!r}: expected list or object with 'items' list")
+    validated: list[dict] = []
+    for entry in items:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"].strip():
+            raise Usage(f"catalog {catalog_ref!r}: each item needs a non-empty string 'id'")
+        validated.append(entry)
+    return validated
+
+
+def filter_catalog_items(items: list[dict], plan_cfg: dict) -> tuple[list[dict], set[str]]:
+    """Filter catalog items by active, layer, applies/version, and axis_filters.
+
+    Returns (selected_items, filter_collection_keys_in_common_axes).
+    """
+    layer = plan_cfg.get("layer")
+    version = plan_cfg.get("version")
+    common_axes = plan_cfg.get("common_axes") or {}
+    if not isinstance(common_axes, dict):
+        raise Usage("run.plan.common_axes must be a JSON object")
+    axis_filters = plan_cfg.get("axis_filters") or {}
+    if not isinstance(axis_filters, dict):
+        raise Usage("run.plan.axis_filters must be a JSON object")
+
+    filter_keys: set[str] = set()
+    resolved_filters: dict[str, set] = {}
+    for field, spec in axis_filters.items():
+        if isinstance(spec, str) and spec in common_axes:
+            raw_allowed = common_axes[spec]
+            if isinstance(raw_allowed, list):
+                filter_keys.add(spec)
+                resolved_filters[field] = set(raw_allowed)
+            else:
+                resolved_filters[field] = {raw_allowed}
+        elif isinstance(spec, list):
+            resolved_filters[field] = set(spec)
+        else:
+            resolved_filters[field] = {spec}
+
+    selected: list[dict] = []
+    for item in items:
+        if item.get("active") is False:
+            continue
+        if layer is not None:
+            item_layer = item.get("layer")
+            if isinstance(item_layer, list):
+                if layer not in item_layer:
+                    continue
+            elif item_layer != layer:
+                continue
+        if version is not None and "applies" in item and item["applies"] is not None:
+            applies = item["applies"]
+            if applies == "any":
+                pass
+            elif isinstance(applies, str):
+                if applies != version:
+                    continue
+            elif isinstance(applies, list):
+                if "any" not in applies and version not in applies:
+                    continue
+            else:
+                continue
+        matched = True
+        for field, allowed in resolved_filters.items():
+            if field in item and item[field] is not None:
+                val = item[field]
+                if isinstance(val, list):
+                    if not any(v in allowed for v in val):
+                        matched = False
+                        break
+                elif val not in allowed:
+                    matched = False
+                    break
+        if matched:
+            selected.append(item)
+    return selected, filter_keys
+
+
+def plan_arms(plan_cfg: dict) -> list[dict]:
+    arms = plan_cfg.get("arms")
+    if arms is None:
+        return [{"arm": "default", "axes": {}}]
+    if not isinstance(arms, list) or not arms:
+        raise Usage("run.plan.arms must be a non-empty list")
+    normalized: list[dict] = []
+    seen: set[str] = set()
+    for entry in arms:
+        if not isinstance(entry, dict) or not isinstance(entry.get("arm"), str) or not entry["arm"].strip():
+            raise Usage("each entry in run.plan.arms needs a non-empty string 'arm'")
+        arm_id = entry["arm"].strip()
+        if not NAME.match(arm_id):
+            raise Usage(f"arm name {arm_id!r} must be a plain file name")
+        if arm_id in seen:
+            raise Usage(f"duplicate arm name {arm_id!r}")
+        seen.add(arm_id)
+        axes = entry.get("axes") or {}
+        if not isinstance(axes, dict):
+            raise Usage(f"arm {arm_id!r}: axes must be a JSON object")
+        normalized.append({"arm": arm_id, "axes": dict(axes)})
+    return normalized
+
+
+def build_item_key(camp: Campaign, harness_commit: str, catalog_item: dict, merged_axes: dict,
+                   plan_cfg: dict) -> tuple[dict, str]:
+    raw_test_code = catalog_item.get("test_code")
+    if isinstance(raw_test_code, str) and raw_test_code.strip():
+        tc_paths = [raw_test_code]
+    elif isinstance(raw_test_code, list):
+        tc_paths = [str(p) for p in raw_test_code if str(p).strip()]
+    else:
+        tc_paths = []
+    test_code = {p: git_object_id(camp, camp.root, harness_commit, p) for p in tc_paths}
+    harness = {str(p): git_object_id(camp, camp.root, harness_commit, str(p))
+               for p in (plan_cfg.get("harness_paths") or [])}
+    materials = {str(p): git_object_id(camp, camp.root, harness_commit, str(p))
+                 for p in (plan_cfg.get("materials") or [])}
+    key_obj = {
+        "id": catalog_item["id"],
+        "axes": merged_axes,
+        "catalog_item": catalog_item,
+        "test_code": test_code,
+        "harness": harness,
+        "materials": materials,
+    }
+    return key_obj, key_sha256(key_obj)
+
+
+def match_accepted(plan_cfg: dict, item_id: str, axes: dict) -> dict | None:
+    for entry in plan_cfg.get("accepted") or []:
+        if not isinstance(entry, dict) or entry.get("item") != item_id:
+            continue
+        req_axes = entry.get("axes") or {}
+        if isinstance(req_axes, dict) and all(axes.get(k) == v for k, v in req_axes.items()):
+            return {"quote": str(entry.get("quote") or ""), "ref": str(entry.get("ref") or "")}
+    return None
+
+
+def compress_lines(lines: object) -> list[list[int]]:
+    """Compress line numbers or [start, end] pairs into sorted non-overlapping [start, end] ranges."""
+    expanded = sorted(expand_ranges(lines))
+    if not expanded:
+        return []
+    ranges: list[list[int]] = []
+    start = end = expanded[0]
+    for line_no in expanded[1:]:
+        if line_no <= end + 1:
+            end = max(end, line_no)
+        else:
+            ranges.append([start, end])
+            start = end = line_no
+    ranges.append([start, end])
+    return ranges
+
+
+def expand_ranges(ranges: object) -> set[int]:
+    """Expand a list of ints or [start, end] pairs into a set of positive line numbers."""
+    result: set[int] = set()
+    if not isinstance(ranges, list):
+        return result
+    for entry in ranges:
+        if isinstance(entry, int) and not isinstance(entry, bool) and entry > 0:
+            result.add(entry)
+        elif (isinstance(entry, list) and len(entry) == 2
+              and all(isinstance(v, int) and not isinstance(v, bool) for v in entry)):
+            low, high = entry
+            if low > 0 and high >= low:
+                result.update(range(low, high + 1))
+    return result
+
+
+def parse_diff_changes(root: Path, prev_commit: str, curr_commit: str,
+                       deps_root: str | None) -> tuple[list[str], dict[str, set[int]]]:
+    """Return (added_or_deleted_files, modified_old_lines_by_file) between two commits."""
+    norm_root = normalize_rel_path(deps_root) if isinstance(deps_root, str) and deps_root.strip() else ""
+    path_args = ("--", norm_root) if norm_root and norm_root != "." else ()
+    code, status_out = git_raw(root, "-c", "core.quotepath=false", "diff", "--name-status", "-M",
+                               prev_commit, curr_commit, *path_args)
+    if code != 0:
+        raise Usage(f"git diff --name-status failed between {prev_commit} and {curr_commit}")
+    added_or_deleted: list[str] = []
+    for line in status_out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0]
+        if status.startswith("A") or status.startswith("D"):
+            added_or_deleted.append(normalize_rel_path(parts[1]))
+    code, diff_out = git_raw(root, "-c", "core.quotepath=false", "diff", "-U0", "--no-color", "-M",
+                             prev_commit, curr_commit, *path_args)
+    if code != 0:
+        raise Usage(f"git diff -U0 failed between {prev_commit} and {curr_commit}")
+    modified: dict[str, set[int]] = {}
+    current_old: str | None = None
+    for line in diff_out.splitlines():
+        if line.startswith("--- "):
+            raw_path = line[4:].split("\t", 1)[0].strip()
+            if raw_path == "/dev/null":
+                current_old = None
+            elif raw_path.startswith("a/"):
+                current_old = normalize_rel_path(raw_path[2:])
+            else:
+                current_old = normalize_rel_path(raw_path)
+        elif line.startswith("@@ ") and current_old is not None:
+            match = HUNK_RE.match(line)
+            if not match:
+                continue
+            old_start = int(match.group(1))
+            old_count = 1 if match.group(2) is None else int(match.group(2))
+            bucket = modified.setdefault(current_old, set())
+            if old_count == 0:
+                for adj in (old_start, old_start + 1):
+                    if adj > 0:
+                        bucket.add(adj)
+            else:
+                bucket.update(range(old_start, old_start + old_count))
+    return sorted(set(added_or_deleted)), modified
+
+
+def evaluate_code_change(
+    camp: Campaign,
+    prev_commit: str,
+    curr_commit: str,
+    catalog_item: dict,
+    plan_cfg: dict,
+    arm: str,
+    origin_coverage: str | None,
+    diff_cache: dict[tuple[str, str, str | None], tuple[list[str], dict[str, set[int]]]],
+    cov_cache: dict[str, dict],
+) -> tuple[bool, list[str]]:
+    """3-tier code change detection: (1) line coverage ∩ diff, (2) catalog deps, (3) deps_root tree."""
+    if prev_commit == curr_commit:
+        return False, []
+    deps_root = plan_cfg.get("deps_root")
+    item_id = catalog_item["id"]
+
+    cov_entry = None
+    if origin_coverage:
+        if origin_coverage not in cov_cache:
+            cov_path = camp.dir / origin_coverage
+            cov_cache[origin_coverage] = read_json(cov_path) if cov_path.is_file() else {}
+        cov_doc = cov_cache[origin_coverage]
+        cov_items = cov_doc.get("items") if isinstance(cov_doc, dict) else None
+        if isinstance(cov_items, dict):
+            cov_entry = cov_items.get(f"{arm}::{item_id}")
+    if isinstance(cov_entry, dict) and cov_entry.get("status") == "complete":
+        cache_key = (prev_commit, curr_commit, deps_root)
+        if cache_key not in diff_cache:
+            diff_cache[cache_key] = parse_diff_changes(camp.root, prev_commit, curr_commit, deps_root)
+        added_or_deleted, modified = diff_cache[cache_key]
+        if added_or_deleted:
+            return True, [f"file-added-or-deleted: {p}" for p in added_or_deleted[:3]]
+        cov_files_raw = cov_entry.get("files") or {}
+        cov_files = {normalize_rel_path(k): expand_ranges(v) for k, v in cov_files_raw.items()}
+        hits: list[str] = []
+        for path in sorted(modified):
+            covered = cov_files.get(path)
+            if not covered:
+                continue
+            for line_no in sorted(modified[path] & covered):
+                hits.append(f"covered-line: {path}:{line_no}")
+                if len(hits) >= 3:
+                    return True, hits
+        if hits:
+            return True, hits
+        return False, []
+
+    deps = catalog_item.get("deps")
+    if isinstance(deps, list) and deps:
+        changed_deps: list[str] = []
+        for dep in deps:
+            dep_str = str(dep)
+            prev_id = git_object_id(camp, camp.root, prev_commit, dep_str)
+            curr_id = git_object_id(camp, camp.root, curr_commit, dep_str)
+            if prev_id is None or curr_id is None or prev_id != curr_id:
+                changed_deps.append(f"dep-changed: {dep_str}")
+        if changed_deps:
+            return True, changed_deps[:3]
+        return False, []
+
+    if isinstance(deps_root, str) and deps_root.strip():
+        prev_tree = git_object_id(camp, camp.root, prev_commit, deps_root)
+        curr_tree = git_object_id(camp, camp.root, curr_commit, deps_root)
+        if prev_tree is None or curr_tree is None or prev_tree != curr_tree:
+            return True, [f"deps-root-changed: {deps_root}"]
+        return False, []
+
+    return True, ["no-change-basis"]
+
+
+def strip_dotted_path(obj: object, dotted: str) -> None:
+    parts = [p for p in dotted.split(".") if p]
+    if not parts:
+        return
+    cur = obj
+    for part in parts[:-1]:
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return
+    if isinstance(cur, dict):
+        cur.pop(parts[-1], None)
+
+
+def normalize_ignore_fields(raw: object) -> dict[str, list[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for key, fields in raw.items():
+        if isinstance(fields, list):
+            out[normalize_rel_path(str(key))] = [str(f) for f in fields if str(f).strip()]
+    return out
+
+
+def normalize_overlay_bytes(rel_path: str, raw: bytes, ignore_fields: dict[str, list[str]]) -> bytes:
+    fields = ignore_fields.get(rel_path)
+    if not fields:
+        return raw
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return raw
+    for dotted in fields:
+        strip_dotted_path(parsed, dotted)
+    return json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def resolve_overlay_path(ref: str | Path, base: Path) -> Path:
+    path = Path(ref)
+    if path.is_absolute():
+        return path
+    candidate = base / path
+    if candidate.exists():
+        return candidate
+    return path.resolve()
+
+
+def load_overlay_raw(ref: Path) -> dict[str, bytes]:
+    if ref.is_dir():
+        found: dict[str, bytes] = {}
+        for item in sorted(ref.rglob("*")):
+            if item.is_file():
+                rel = normalize_rel_path(item.relative_to(ref).as_posix())
+                found[rel] = item.read_bytes()
+        return found
+    if ref.is_file() and tarfile.is_tarfile(str(ref)):
+        found = {}
+        with tarfile.open(ref, "r:*") as archive:
+            for member in sorted(archive.getmembers(), key=lambda m: m.name):
+                if not member.isfile():
+                    continue
+                rel = normalize_rel_path(member.name)
+                if not rel or ".." in Path(rel).parts:
+                    continue
+                extracted = archive.extractfile(member)
+                if extracted is not None:
+                    found[rel] = extracted.read()
+        return found
+    raise Usage(f"overlay_ref not found or unsupported: {ref}")
+
+
+def overlay_snapshot(ref: Path, ignore_fields: dict[str, list[str]]) -> tuple[dict[str, str], dict[str, bytes]]:
+    raw_map = load_overlay_raw(ref)
+    norm_map = {rel: normalize_overlay_bytes(rel, data, ignore_fields) for rel, data in sorted(raw_map.items())}
+    oid_map = {rel: git_blob_id(data) for rel, data in norm_map.items()}
+    return oid_map, norm_map
+
+
+def compare_overlays(
+    curr_ref: Path | None,
+    curr_norm: dict[str, bytes] | None,
+    curr_oids: dict[str, str] | None,
+    prev_overlay: dict | None,
+    ignore_fields: dict[str, list[str]],
+) -> list[str]:
+    """Compare current overlay against a prior overlay; direct bytes when both originals stand, else Git blob OIDs."""
+    curr_oids = curr_oids or {}
+    if not isinstance(prev_overlay, dict):
+        return sorted(curr_oids)
+    prev_files = prev_overlay.get("files") if isinstance(prev_overlay.get("files"), dict) else None
+    prev_ref_str = prev_overlay.get("ref")
+    if isinstance(prev_ref_str, str) and prev_ref_str and curr_ref is not None and curr_norm is not None:
+        prev_path = Path(prev_ref_str)
+        if prev_path.exists() and prev_path.resolve() != curr_ref.resolve():
+            prev_raw = load_overlay_raw(prev_path)
+            prev_norm = {rel: normalize_overlay_bytes(rel, data, ignore_fields) for rel, data in sorted(prev_raw.items())}
+            if prev_files is None or {rel: git_blob_id(data) for rel, data in prev_norm.items()} == prev_files:
+                return [p for p in sorted(set(curr_norm) | set(prev_norm)) if curr_norm.get(p) != prev_norm.get(p)]
+    if prev_files is None:
+        return sorted(curr_oids)
+    return [p for p in sorted(set(curr_oids) | set(prev_files)) if curr_oids.get(p) != prev_files.get(p)]
+
+
+def find_arm_overlay(out_root: Path, arm_id: str, single_arm: bool) -> Path | None:
+    bases = [out_root / arm_id] + ([out_root] if single_arm else [])
+    names = ("overlay", "overlay.tar", "overlay.tar.gz", "overlay.tgz")
+    for base in bases:
+        for name in names:
+            candidate = base / name
+            if candidate.exists():
+                return candidate
+    return None
+
+
+def verify_manifest(manifest_path: Path, manifest_root: Path) -> list[dict]:
+    if not manifest_path.is_file():
+        raise Usage(f"manifest file missing: {manifest_path}")
+    root_resolved = manifest_root.resolve()
+    mismatches: list[dict] = []
+    for line_no, raw_line in enumerate(manifest_path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = SHA256_LINE_RE.match(line)
+        if not match:
+            raise Usage(f"{manifest_path}:{line_no}: malformed sha256sum line")
+        expected = match.group(1).lower()
+        rel = match.group(2).strip()
+        target = (root_resolved / rel).resolve()
+        if not target.is_relative_to(root_resolved) or not target.is_file():
+            mismatches.append({"path": rel, "expected": expected, "actual": None, "reason": "missing"})
+            continue
+        actual = file_sha256(target)
+        if actual != expected:
+            mismatches.append({"path": rel, "expected": expected, "actual": actual, "reason": "digest-mismatch"})
+    return mismatches
+
+
+def all_verify_receipts(camp: Campaign) -> list[dict]:
+    """All verify-items receipts sorted chronologically."""
+    min_dt = datetime.min.replace(tzinfo=timezone.utc)
+    found = [r for r in camp.all_receipts() if r.get("kind") == "verify-items"]
+    return sorted(found, key=lambda r: (parse_time(r.get("ended")) or min_dt, str(r.get("cell") or ""), int(r.get("n") or 0)))
+
+
+def latest_prior_item(camp: Campaign, arm: str, item_id: str, item_key_sha: str,
+                      receipts: list[dict]) -> tuple[dict, dict] | None:
+    """Latest non-invalidated, non-extra item result for (arm, item_id, item_key_sha256)."""
+    for receipt in reversed(receipts):
+        cell_name = str(receipt.get("cell") or receipt.get("check") or "")
+        if not camp.usable(receipt, cell_name):
+            continue
+        for entry in receipt.get("items") or []:
+            if not isinstance(entry, dict) or entry.get("extra") is True:
+                continue
+            if (entry.get("arm") == arm and entry.get("item") == item_id
+                    and entry.get("item_key_sha256") == item_key_sha):
+                return receipt, entry
+    return None
+
+
+def aggregate_verify_result(items: list[dict], extra_items: list[dict], pass_equiv: set[str]) -> str:
+    """FAIL (unaccepted) > ERROR (unaccepted) > PASS."""
+    has_error = False
+    for entry in items + extra_items:
+        if entry.get("accepted"):
+            continue
+        res = entry.get("result")
+        if res == "FAIL":
+            return "FAIL"
+        if res != "PASS" and res not in pass_equiv:
+            has_error = True
+    return "ERROR" if has_error else "PASS"
+
+
+def index_entries_for_receipt(receipt: dict) -> list[dict]:
+    if receipt.get("kind") != "verify-items":
+        return []
+    entries: list[dict] = []
+    base = {
+        "utc": receipt.get("ended"),
+        "cell": receipt.get("cell") or receipt.get("check"),
+        "n": receipt.get("n"),
+        "receipt": receipt.get("_path") or f"receipts/{receipt.get('cell') or receipt.get('check')}/{receipt.get('n')}.json",
+        "source_commit": receipt.get("source_commit"),
+        "harness_commit": receipt.get("harness_commit"),
+        "imported": bool(receipt.get("imported", False)),
+    }
+    for extra_flag, bucket in ((False, receipt.get("items") or []), (True, receipt.get("extra_items") or [])):
+        for item in bucket:
+            if not isinstance(item, dict):
+                continue
+            entries.append({
+                **base,
+                "arm": item.get("arm"),
+                "item": item.get("item"),
+                "axes": item.get("axes") or {},
+                "item_key_sha256": item.get("item_key_sha256"),
+                "disposition": item.get("disposition"),
+                "result": item.get("result"),
+                "accepted": item.get("accepted"),
+                "extra": extra_flag or bool(item.get("extra", False)),
+            })
+    return entries
+
+
+def rebuild_receipts_index(camp: Campaign) -> dict:
+    """Deterministically rebuild <instance>/receipts-index.jsonl from all verify-items receipts."""
+    receipts = all_verify_receipts(camp)
+    lines: list[str] = []
+    for receipt in receipts:
+        for entry in index_entries_for_receipt(receipt):
+            lines.append(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    path = camp.dir / "receipts-index.jsonl"
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text("".join(lines), encoding="utf-8")
+    os.replace(temp, path)
+    return {"ok": True, "index": "receipts-index.jsonl", "entries": len(lines), "receipts": len(receipts)}
+
+
+def append_receipts_index(camp: Campaign, receipt: dict) -> None:
+    path = camp.dir / "receipts-index.jsonl"
+    if not path.is_file():
+        rebuild_receipts_index(camp)
+        return
+    entries = index_entries_for_receipt(receipt)
+    if not entries:
+        return
+    with path.open("a", encoding="utf-8") as handle:
+        for entry in entries:
+            handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def next_numbered(folder: Path, *, dirs: bool = False) -> int:
+    if not folder.is_dir():
+        return 1
+    nums = []
+    for p in folder.iterdir():
+        if dirs and p.is_dir() and p.name.isdigit():
+            nums.append(int(p.name))
+        elif not dirs and p.is_file() and p.suffix == ".json" and p.stem.isdigit():
+            nums.append(int(p.stem))
+    return max(nums, default=0) + 1
+
+
+def create_verify_plan(
+    camp: Campaign,
+    cell_name: str,
+    *,
+    full: bool = False,
+    reason: str | None = None,
+    overlay_ref: str | None = None,
+    source_commit: str | None = None,
+    harness_commit: str | None = None,
+) -> dict:
+    if full and (not reason or not reason.strip()):
+        raise Usage("verify plan --full needs --reason")
+    with camp.lock():
+        cell = camp.cell(cell_name)
+        if not is_verify_eligible(camp, cell):
+            raise Refused("cell-not-verify", cell=cell_name, type=cell.get("type"))
+        run_cfg = cell.get("run")
+        plan_cfg = run_cfg.get("plan") if isinstance(run_cfg, dict) else None
+        if not isinstance(plan_cfg, dict):
+            raise Usage(f"cell {cell_name!r} has no run.plan declaration")
+
+        src_commit = resolve_commit(camp.root, source_commit or str(plan_cfg.get("source_commit") or "HEAD"))
+        hrn_commit = resolve_commit(camp.root, harness_commit or str(plan_cfg.get("harness_commit") or src_commit))
+        catalog_items = load_catalog(camp.root, hrn_commit, str(plan_cfg.get("catalog") or ""))
+        selected_items, filter_keys = filter_catalog_items(catalog_items, plan_cfg)
+        arms = plan_arms(plan_cfg)
+        common_axes = {k: v for k, v in (plan_cfg.get("common_axes") or {}).items() if k not in filter_keys}
+        ignore_fields = normalize_ignore_fields(plan_cfg.get("overlay_ignore_fields"))
+        pass_equiv = {str(v) for v in (plan_cfg.get("pass_equivalents") or [])}
+        plan_flaky = {str(v) for v in (plan_cfg.get("flaky") or [])}
+
+        eff_overlay_ref = overlay_ref if overlay_ref is not None else plan_cfg.get("overlay_ref")
+        curr_overlay_path: Path | None = None
+        curr_overlay_oids: dict[str, str] | None = None
+        curr_overlay_norm: dict[str, bytes] | None = None
+        plan_overlay_record: dict | None = None
+        if eff_overlay_ref is not None:
+            curr_overlay_path = resolve_overlay_path(eff_overlay_ref, camp.root)
+            curr_overlay_oids, curr_overlay_norm = overlay_snapshot(curr_overlay_path, ignore_fields)
+            plan_overlay_record = {"ref": str(curr_overlay_path), "files": curr_overlay_oids}
+
+        prior_receipts = all_verify_receipts(camp)
+        diff_cache: dict[tuple[str, str, str | None], tuple[list[str], dict[str, set[int]]]] = {}
+        cov_cache: dict[str, dict] = {}
+        rows: list[dict] = []
+        counts = {"run": 0, "flaky-run": 0, "reused": 0, "inherited-fail": 0}
+
+        for arm_entry in arms:
+            arm_id = arm_entry["arm"]
+            merged_axes = {**common_axes, **arm_entry["axes"]}
+            for catalog_item in selected_items:
+                item_id = catalog_item["id"]
+                _key_obj, item_key_sha = build_item_key(camp, hrn_commit, catalog_item, merged_axes, plan_cfg)
+                accepted = match_accepted(plan_cfg, item_id, merged_axes)
+                is_flaky = (catalog_item.get("flaky") is True or item_id in plan_flaky
+                            or f"{arm_id}:{item_id}" in plan_flaky)
+
+                prior = latest_prior_item(camp, arm_id, item_id, item_key_sha, prior_receipts)
+                prior_receipt_path = None
+                prior_result = None
+                origin_receipt = None
+                origin_source_commit = None
+                origin_coverage = None
+                origin_overlay = None
+                if prior is not None:
+                    p_rec, p_item = prior
+                    prior_receipt_path = p_rec["_path"]
+                    prior_result = p_item.get("result")
+                    origin_receipt = p_item.get("origin_receipt") or p_rec["_path"]
+                    origin_source_commit = p_item.get("origin_source_commit") or p_rec.get("source_commit")
+                    origin_coverage = (p_item["origin_coverage"] if "origin_coverage" in p_item
+                                       else p_rec.get("coverage_sidecar"))
+                    origin_overlay = (p_item["origin_overlay"] if "origin_overlay" in p_item
+                                      else p_rec.get("overlay"))
+
+                if full:
+                    disposition = "run"
+                    why = [f"forced-full: {reason}"]
+                elif is_flaky:
+                    disposition = "flaky-run"
+                    why = ["flaky-marked"]
+                elif prior is None:
+                    disposition = "run"
+                    why = ["no-prior-result"]
+                elif prior_result == "ERROR" or (prior_result != "PASS" and prior_result != "FAIL"
+                                                 and prior_result not in pass_equiv):
+                    disposition = "run"
+                    err_tag = prior[1].get("error")
+                    why = [f"prior-error: {err_tag}" if err_tag else "prior-error"]
+                else:
+                    overlay_diff = (compare_overlays(curr_overlay_path, curr_overlay_norm, curr_overlay_oids,
+                                                     origin_overlay, ignore_fields)
+                                    if curr_overlay_path is not None else [])
+                    if overlay_diff:
+                        disposition = "run"
+                        why = [f"overlay-changed: {p}" for p in overlay_diff[:3]]
+                    else:
+                        changed, change_why = evaluate_code_change(
+                            camp, str(origin_source_commit or ""), src_commit, catalog_item,
+                            plan_cfg, arm_id, origin_coverage, diff_cache, cov_cache)
+                        if changed:
+                            disposition = "run"
+                            why = change_why[:3]
+                        elif prior_result == "PASS" or prior_result in pass_equiv:
+                            disposition = "reused"
+                            why = [f"reused-from: {origin_receipt}"]
+                        else:
+                            disposition = "inherited-fail"
+                            why = [f"inherited-fail-from: {origin_receipt}"]
+
+                counts[disposition] += 1
+                row = {
+                    "arm": arm_id,
+                    "item": item_id,
+                    "axes": merged_axes,
+                    "item_key_sha256": item_key_sha,
+                    "disposition": disposition,
+                    "why": why[:3],
+                    "accepted": accepted,
+                    "prior_receipt": prior_receipt_path,
+                    "prior_result": prior_result,
+                    "origin_receipt": origin_receipt,
+                    "origin_source_commit": origin_source_commit,
+                    "origin_coverage": origin_coverage,
+                    "origin_overlay": origin_overlay,
+                }
+                rows.append(row)
+
+        to_run = counts["run"] + counts["flaky-run"]
+        reused_all = to_run == 0
+        counts_summary = {**counts, "total": len(rows), "to_run": to_run}
+        plan_n = next_numbered(camp.dir / "plans" / cell_name, dirs=True)
+        plan_dir = camp.dir / "plans" / cell_name / str(plan_n)
+        plan_rel = f"plans/{cell_name}/{plan_n}/plan.json"
+        plan_doc = {
+            "schema_version": SCHEMA,
+            "cell": cell_name,
+            "n": plan_n,
+            "created": stamp(),
+            "source_commit": src_commit,
+            "harness_commit": hrn_commit,
+            "full": bool(full),
+            "reason": reason if full else None,
+            "deps_root": plan_cfg.get("deps_root"),
+            "overlay": plan_overlay_record,
+            "overlay_ignore_fields": ignore_fields,
+            "pass_equivalents": sorted(pass_equiv),
+            "arms": arms,
+            "items": rows,
+            "counts": counts_summary,
+            "reused_all": reused_all,
+        }
+        write_json(plan_dir / "plan.json", plan_doc)
+        arm_files: dict[str, str] = {}
+        for arm_entry in arms:
+            arm_id = arm_entry["arm"]
+            arm_run = [
+                {"id": r["item"], "axes": r["axes"], "disposition": r["disposition"],
+                 "item_key_sha256": r["item_key_sha256"]}
+                for r in rows if r["arm"] == arm_id and r["disposition"] in ("run", "flaky-run")
+            ]
+            arm_rel = f"plans/{cell_name}/{plan_n}/{arm_id}.items.json"
+            write_json(plan_dir / f"{arm_id}.items.json", {
+                "schema_version": SCHEMA, "cell": cell_name, "plan": plan_n, "arm": arm_id,
+                "source_commit": src_commit, "harness_commit": hrn_commit, "items": arm_run,
+            })
+            arm_files[arm_id] = arm_rel
+        camp.emit("verify-plan", cell=cell_name, n=plan_n, source_commit=src_commit,
+                  harness_commit=hrn_commit, to_run=to_run, reused_all=reused_all, plan=plan_rel)
+        return {
+            "ok": True, "cell": cell_name, "n": plan_n, "plan": plan_rel, "arm_files": arm_files,
+            "source_commit": src_commit, "harness_commit": hrn_commit, "counts": counts_summary,
+            "reused_all": reused_all, "items": rows,
+        }
+
+
+def cmd_verify_plan(camp: Campaign, args) -> dict:
+    return create_verify_plan(
+        camp, args.cell, full=args.full, reason=args.reason, overlay_ref=args.overlay_ref,
+        source_commit=args.source_commit, harness_commit=args.harness_commit,
+    )
+
+
+def load_arm_items_file(out_root: Path, arm_id: str, single_arm: bool) -> tuple[list[dict] | None, dict]:
+    candidates = [out_root / arm_id / "items.json"] + ([out_root / "items.json"] if single_arm else [])
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return None, {}
+    raw = read_json(target)
+    env = raw.get("env") if isinstance(raw, dict) and isinstance(raw.get("env"), dict) else {}
+    entries = raw.get("items") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise Usage(f"{target}: expected list or object with 'items' list")
+    parsed: list[dict] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise Usage(f"{target}: each item result must be a JSON object")
+        ident = entry.get("item") or entry.get("id")
+        if not isinstance(ident, str) or not ident.strip():
+            raise Usage(f"{target}: each item result needs 'item' or 'id'")
+        if not isinstance(entry.get("result"), str) or not entry["result"].strip():
+            raise Usage(f"{target}: item {ident!r} needs a string 'result'")
+        parsed.append({"item": ident, **{k: v for k, v in entry.items() if k not in ("item", "id")}})
+    return parsed, env
+
+
+def load_arm_coverage_file(out_root: Path, arm_id: str, single_arm: bool) -> dict[str, dict]:
+    candidates = [out_root / arm_id / "coverage.json"] + ([out_root / "coverage.json"] if single_arm else [])
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return {}
+    raw = read_json(target)
+    if not isinstance(raw, dict):
+        raise Usage(f"{target}: coverage.json must be a JSON object")
+    source = raw.get("items") if "items" in raw else raw
+    out: dict[str, dict] = {}
+    if isinstance(source, dict):
+        for item_id, entry in source.items():
+            if isinstance(entry, dict):
+                status = str(entry.get("status") or "complete")
+                files_raw = entry.get("files") if isinstance(entry.get("files"), dict) else {}
+                files = {normalize_rel_path(str(k)): compress_lines(v) for k, v in files_raw.items()}
+                out[str(item_id)] = {"status": status, "files": files}
+    elif isinstance(source, list):
+        for entry in source:
+            if not isinstance(entry, dict):
+                continue
+            ident = entry.get("item") or entry.get("id")
+            if isinstance(ident, str) and ident.strip():
+                status = str(entry.get("status") or "complete")
+                files_raw = entry.get("files") if isinstance(entry.get("files"), dict) else {}
+                files = {normalize_rel_path(str(k)): compress_lines(v) for k, v in files_raw.items()}
+                out[ident] = {"status": status, "files": files}
+    return out
+
+
+def load_arm_summary_file(out_root: Path, arm_id: str, single_arm: bool) -> dict:
+    candidates = [out_root / arm_id / "summary.json"] + ([out_root / "summary.json"] if single_arm else [])
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return {}
+    raw = read_json(target)
+    return raw if isinstance(raw, dict) else {}
+
+
+def close_verify_run(
+    camp: Campaign,
+    cell_name: str,
+    *,
+    out: str | None,
+    ref: str,
+    plan_n: int | None = None,
+    manifest: str | None = None,
+    manifest_root: str | None = None,
+    stats: str | None = None,
+    allow_extra: bool = False,
+) -> dict:
+    if not ref or not ref.strip():
+        raise Usage("verify close needs a non-empty --ref")
+    with camp.lock():
+        camp.cell(cell_name)
+        plans_root = camp.dir / "plans" / cell_name
+        if plan_n is None:
+            nums = [int(p.name) for p in plans_root.iterdir() if p.is_dir() and p.name.isdigit()] if plans_root.is_dir() else []
+            if not nums:
+                raise Refused("no-verify-plan", cell=cell_name)
+            plan_n = max(nums)
+        plan_rel = f"plans/{cell_name}/{plan_n}/plan.json"
+        plan_path = camp.dir / plan_rel
+        if not plan_path.is_file():
+            raise Usage(f"{plan_path}: plan file missing")
+        plan_doc = read_json(plan_path)
+        if not isinstance(plan_doc, dict) or not isinstance(plan_doc.get("items"), list):
+            raise Usage(f"{plan_path}: malformed plan file")
+
+        if manifest:
+            m_path = Path(manifest)
+            m_root = Path(manifest_root) if manifest_root else (Path(out) if out else m_path.parent)
+            mismatches = verify_manifest(m_path, m_root)
+            if mismatches:
+                raise Refused("manifest-mismatch", mismatches=mismatches)
+
+        stats_data = read_json(Path(stats)) if stats else None
+        reused_all = bool(plan_doc.get("reused_all"))
+        out_root: Path | None = None
+        if out is not None:
+            out_root = Path(out)
+            if not out_root.is_dir():
+                raise Usage(f"{out_root}: --out directory missing")
+        elif not reused_all:
+            raise Usage("verify close needs --out unless plan.reused_all is true")
+
+        arms = plan_doc.get("arms") or [{"arm": "default", "axes": {}}]
+        single_arm = len(arms) == 1
+        ignore_fields = normalize_ignore_fields(plan_doc.get("overlay_ignore_fields"))
+        pass_equiv = {str(v) for v in (plan_doc.get("pass_equivalents") or [])}
+        plan_overlay = plan_doc.get("overlay")
+
+        number = next_numbered(camp.dir / "receipts" / cell_name, dirs=False)
+        receipt_rel = f"receipts/{cell_name}/{number}.json"
+        cov_rel = f"receipts/{cell_name}/{number}.coverage.json"
+
+        rows_by_arm: dict[str, list[dict]] = {a["arm"]: [] for a in arms}
+        for row in plan_doc["items"]:
+            rows_by_arm.setdefault(row["arm"], []).append(row)
+
+        arm_observed: dict[str, dict[str, dict]] = {}
+        arm_coverage: dict[str, dict[str, dict]] = {}
+        arm_env: dict[str, dict] = {}
+        arm_overlay_rec: dict[str, dict] = {}
+        arm_overlay_norm: dict[str, dict[str, bytes]] = {}
+        arm_overlay_path: dict[str, Path] = {}
+        unexpected: list[dict] = []
+        extra_items: list[dict] = []
+
+        for arm_entry in arms:
+            arm_id = arm_entry["arm"]
+            arm_rows = rows_by_arm.get(arm_id) or []
+            expected_run = {r["item"] for r in arm_rows if r["disposition"] in ("run", "flaky-run")}
+            observed_map: dict[str, dict] = {}
+            if out_root is not None:
+                loaded_items, items_env = load_arm_items_file(out_root, arm_id, single_arm)
+                if loaded_items is None and expected_run:
+                    raise Usage(f"missing items.json for arm {arm_id!r} under {out_root}")
+                summary = load_arm_summary_file(out_root, arm_id, single_arm)
+                merged_env = {**(summary.get("env") if isinstance(summary.get("env"), dict) else {}), **items_env}
+                if merged_env:
+                    arm_env[arm_id] = merged_env
+                arm_coverage[arm_id] = load_arm_coverage_file(out_root, arm_id, single_arm)
+                ov_path = find_arm_overlay(out_root, arm_id, single_arm)
+                if ov_path is not None:
+                    oids, norm = overlay_snapshot(ov_path, ignore_fields)
+                    arm_overlay_rec[arm_id] = {"ref": str(ov_path), "files": oids}
+                    arm_overlay_norm[arm_id] = norm
+                    arm_overlay_path[arm_id] = ov_path
+                for obs in loaded_items or []:
+                    item_id = obs["item"]
+                    if item_id not in expected_run:
+                        unexpected.append({"arm": arm_id, "item": item_id, "result": obs["result"]})
+                        if allow_extra:
+                            extra_items.append({
+                                "arm": arm_id, "item": item_id, "axes": arm_entry.get("axes") or {},
+                                "item_key_sha256": None, "disposition": "extra", "result": obs["result"],
+                                "reusable": False, "extra": True, "accepted": None,
+                                "detail": obs.get("detail"), "error": obs.get("error"),
+                            })
+                    else:
+                        observed_map[item_id] = obs
+            arm_observed[arm_id] = observed_map
+
+        if unexpected and not allow_extra:
+            raise Refused("unexpected-items", cell=cell_name, items=unexpected)
+
+        receipt_items: list[dict] = []
+        cov_sidecar_items: dict[str, dict] = {}
+        result_counts = {"PASS": 0, "FAIL": 0, "ERROR": 0, "other_pass_equiv": 0}
+
+        for row in plan_doc["items"]:
+            arm_id = row["arm"]
+            item_id = row["item"]
+            disp = row["disposition"]
+            if disp in ("run", "flaky-run"):
+                obs = arm_observed.get(arm_id, {}).get(item_id)
+                eff_overlay = plan_overlay if plan_overlay is not None else arm_overlay_rec.get(arm_id)
+                if obs is None:
+                    item_rec = {
+                        "arm": arm_id, "item": item_id, "axes": row["axes"],
+                        "item_key_sha256": row["item_key_sha256"], "disposition": disp,
+                        "why": row["why"], "result": "ERROR", "error": "missing-from-output",
+                        "accepted": row.get("accepted"), "reusable": False, "extra": False,
+                        "origin_receipt": receipt_rel, "origin_source_commit": plan_doc["source_commit"],
+                        "origin_coverage": None, "origin_overlay": eff_overlay,
+                    }
+                else:
+                    cov_info = arm_coverage.get(arm_id, {}).get(item_id)
+                    item_cov_ref = None
+                    cov_status = "none"
+                    if cov_info is not None:
+                        cov_status = cov_info["status"]
+                        cov_sidecar_items[f"{arm_id}::{item_id}"] = {
+                            "arm": arm_id, "item": item_id, "status": cov_status, "files": cov_info["files"],
+                        }
+                        item_cov_ref = cov_rel
+                    item_rec = {
+                        "arm": arm_id, "item": item_id, "axes": row["axes"],
+                        "item_key_sha256": row["item_key_sha256"], "disposition": disp,
+                        "why": row["why"], "result": obs["result"], "error": obs.get("error"),
+                        "detail": obs.get("detail"), "seconds": obs.get("seconds"),
+                        "accepted": row.get("accepted"), "reusable": True, "extra": False,
+                        "coverage_status": cov_status,
+                        "origin_receipt": receipt_rel, "origin_source_commit": plan_doc["source_commit"],
+                        "origin_coverage": item_cov_ref, "origin_overlay": eff_overlay,
+                    }
+            else:
+                res = row.get("prior_result")
+                err = None
+                why = list(row.get("why") or [])
+                if plan_overlay is None and arm_id in arm_overlay_rec:
+                    diff_files = compare_overlays(
+                        arm_overlay_path[arm_id], arm_overlay_norm[arm_id],
+                        arm_overlay_rec[arm_id]["files"], row.get("origin_overlay"), ignore_fields,
+                    )
+                    if diff_files:
+                        res = "ERROR"
+                        err = "overlay-mismatch"
+                        why = [f"overlay-mismatch: {p}" for p in diff_files[:3]]
+                item_rec = {
+                    "arm": arm_id, "item": item_id, "axes": row["axes"],
+                    "item_key_sha256": row["item_key_sha256"], "disposition": disp,
+                    "why": why, "result": res, "error": err,
+                    "accepted": row.get("accepted"), "reusable": True, "extra": False,
+                    "origin_receipt": row.get("origin_receipt"),
+                    "origin_source_commit": row.get("origin_source_commit"),
+                    "origin_coverage": row.get("origin_coverage"),
+                    "origin_overlay": row.get("origin_overlay"),
+                }
+            receipt_items.append(item_rec)
+            r_val = item_rec["result"]
+            if r_val in ("PASS", "FAIL", "ERROR"):
+                result_counts[r_val] += 1
+            elif r_val in pass_equiv:
+                result_counts["other_pass_equiv"] += 1
+            else:
+                result_counts["ERROR"] += 1
+
+        written_cov: str | None = None
+        if cov_sidecar_items:
+            write_json(camp.dir / cov_rel, {
+                "schema_version": SCHEMA, "cell": cell_name, "n": number, "items": cov_sidecar_items,
+            })
+            written_cov = cov_rel
+
+        cell_result = aggregate_verify_result(receipt_items, extra_items, pass_equiv)
+        ended_at = stamp()
+        receipt_overlay = plan_overlay if plan_overlay is not None else (arm_overlay_rec if arm_overlay_rec else None)
+        receipt = {
+            "schema_version": SCHEMA,
+            "kind": "verify-items",
+            "check": cell_name,
+            "cell": cell_name,
+            "n": number,
+            "scope": "verify",
+            "plan": plan_rel,
+            "ref": ref,
+            "source_commit": plan_doc["source_commit"],
+            "harness_commit": plan_doc["harness_commit"],
+            "result": cell_result,
+            "reusable": True,
+            "imported": False,
+            "started": plan_doc.get("created") or ended_at,
+            "ended": ended_at,
+            "executor": camp.executor,
+            "overlay": receipt_overlay,
+            "env": arm_env,
+            "stats": stats_data,
+            "coverage_sidecar": written_cov,
+            "items": receipt_items,
+            "extra_items": extra_items,
+        }
+        write_json(camp.dir / receipt_rel, receipt)
+        receipt["_path"] = receipt_rel
+        append_receipts_index(camp, receipt)
+        camp.emit("verify-close", cell=cell_name, n=number, result=cell_result, receipt=receipt_rel,
+                  plan=plan_rel, ref=ref, counts=result_counts, extra_items=len(extra_items))
+        return {
+            "ok": True, "cell": cell_name, "n": number, "result": cell_result, "receipt": receipt_rel,
+            "coverage_sidecar": written_cov, "counts": result_counts, "extra_items": len(extra_items),
+        }
+
+
+def cmd_verify_close(camp: Campaign, args) -> dict:
+    return close_verify_run(
+        camp, args.cell, out=args.out, ref=args.ref, plan_n=args.plan, manifest=args.manifest,
+        manifest_root=args.manifest_root, stats=args.stats, allow_extra=args.allow_extra,
+    )
+
+
+def cmd_index_rebuild(camp: Campaign, args) -> dict:
+    with camp.lock():
+        return rebuild_receipts_index(camp)
+
+
+def cmd_history(camp: Campaign, args) -> dict:
+    if not args.item or not args.item.strip():
+        raise Usage("history needs a non-empty --item")
+    axis_filters: dict[str, str] = {}
+    for raw in args.axis or []:
+        if "=" not in raw:
+            raise Usage(f"invalid --axis {raw!r}: expected key=value")
+        key, value = raw.split("=", 1)
+        if not key.strip():
+            raise Usage(f"invalid --axis {raw!r}: empty key")
+        axis_filters[key.strip()] = value
+    index_path = camp.dir / "receipts-index.jsonl"
+    if not index_path.is_file():
+        with camp.lock():
+            if not index_path.is_file():
+                rebuild_receipts_index(camp)
+    matched: list[dict] = []
+    for entry in read_events(index_path):
+        if entry.get("item") != args.item:
+            continue
+        if args.cell and entry.get("cell") != args.cell:
+            continue
+        axes = entry.get("axes") or {}
+        if any(str(axes.get(k)) != v for k, v in axis_filters.items()):
+            continue
+        matched.append(entry)
+    min_dt = datetime.min.replace(tzinfo=timezone.utc)
+    matched.sort(key=lambda e: (parse_time(e.get("utc")) or min_dt, str(e.get("cell") or ""), int(e.get("n") or 0)))
+    return {"ok": True, "item": args.item, "filters": {"cell": args.cell, "axes": axis_filters},
+            "entries": matched, "count": len(matched)}
+
+
+def cmd_receipts_import(camp: Campaign, args) -> dict:
+    if not args.ref or not args.ref.strip():
+        raise Usage("receipts import needs a non-empty --ref")
+    out_root = Path(args.out)
+    if not out_root.is_dir():
+        raise Usage(f"{out_root}: --out directory missing")
+    with camp.lock():
+        cell = camp.cell(args.cell)
+        if args.manifest:
+            m_path = Path(args.manifest)
+            m_root = Path(args.manifest_root) if args.manifest_root else out_root
+            mismatches = verify_manifest(m_path, m_root)
+            if mismatches:
+                raise Refused("manifest-mismatch", mismatches=mismatches)
+
+        run_cfg = cell.get("run")
+        plan_cfg = run_cfg.get("plan") if isinstance(run_cfg, dict) and isinstance(run_cfg.get("plan"), dict) else None
+        src_rev = args.source_commit or (str(plan_cfg.get("source_commit")) if plan_cfg and plan_cfg.get("source_commit") else "HEAD")
+        src_commit = resolve_commit(camp.root, src_rev)
+        hrn_rev = args.harness_commit or (str(plan_cfg.get("harness_commit")) if plan_cfg and plan_cfg.get("harness_commit") else src_commit)
+        hrn_commit = resolve_commit(camp.root, hrn_rev)
+
+        ignore_fields = normalize_ignore_fields(plan_cfg.get("overlay_ignore_fields")) if plan_cfg else {}
+        pass_equiv = {str(v) for v in (plan_cfg.get("pass_equivalents") or [])} if plan_cfg else set()
+        arms = plan_arms(plan_cfg) if plan_cfg else [{"arm": "default", "axes": {}}]
+        single_arm = len(arms) == 1
+
+        catalog_by_id: dict[str, dict] = {}
+        common_axes: dict = {}
+        if plan_cfg and plan_cfg.get("catalog"):
+            cat_items = load_catalog(camp.root, hrn_commit, str(plan_cfg["catalog"]))
+            selected, filter_keys = filter_catalog_items(cat_items, plan_cfg)
+            catalog_by_id = {it["id"]: it for it in selected}
+            for it in cat_items:
+                catalog_by_id.setdefault(it["id"], it)
+            common_axes = {k: v for k, v in (plan_cfg.get("common_axes") or {}).items() if k not in filter_keys}
+
+        number = next_numbered(camp.dir / "receipts" / args.cell, dirs=False)
+        receipt_rel = f"receipts/{args.cell}/{number}.json"
+        imported_items: list[dict] = []
+        arm_env: dict[str, dict] = {}
+        arm_overlay_rec: dict[str, dict] = {}
+
+        for arm_entry in arms:
+            arm_id = arm_entry["arm"]
+            merged_axes = {**common_axes, **arm_entry["axes"]}
+            loaded, items_env = load_arm_items_file(out_root, arm_id, single_arm)
+            summary = load_arm_summary_file(out_root, arm_id, single_arm)
+            merged_env = {**(summary.get("env") if isinstance(summary.get("env"), dict) else {}), **items_env}
+            if merged_env:
+                arm_env[arm_id] = merged_env
+            ov_path = find_arm_overlay(out_root, arm_id, single_arm)
+            arm_ov = None
+            if ov_path is not None:
+                oids, _norm = overlay_snapshot(ov_path, ignore_fields)
+                arm_ov = {"ref": str(ov_path), "files": oids}
+                arm_overlay_rec[arm_id] = arm_ov
+            for obs in loaded or []:
+                item_id = obs["item"]
+                cat_item = catalog_by_id.get(item_id)
+                if plan_cfg is not None and cat_item is not None:
+                    _key_obj, item_key_sha = build_item_key(camp, hrn_commit, cat_item, merged_axes, plan_cfg)
+                    item_axes = merged_axes
+                    accepted = match_accepted(plan_cfg, item_id, merged_axes)
+                else:
+                    item_axes = obs.get("axes") if isinstance(obs.get("axes"), dict) else merged_axes
+                    item_key_sha = str(obs.get("item_key_sha256") or key_sha256({"id": item_id, "axes": item_axes}))
+                    accepted = match_accepted(plan_cfg, item_id, item_axes) if plan_cfg else None
+                imported_items.append({
+                    "arm": arm_id, "item": item_id, "axes": item_axes, "item_key_sha256": item_key_sha,
+                    "disposition": "imported", "why": ["imported-seed"], "result": obs["result"],
+                    "error": obs.get("error"), "detail": obs.get("detail"), "accepted": accepted,
+                    "reusable": True, "extra": False, "coverage_status": "none",
+                    "origin_receipt": receipt_rel, "origin_source_commit": src_commit,
+                    "origin_coverage": None, "origin_overlay": arm_ov,
+                })
+
+        if not imported_items:
+            raise Usage(f"no items found to import under {out_root}")
+        cell_result = aggregate_verify_result(imported_items, [], pass_equiv)
+        ended_at = stamp()
+        receipt = {
+            "schema_version": SCHEMA,
+            "kind": "verify-items",
+            "check": args.cell,
+            "cell": args.cell,
+            "n": number,
+            "scope": "import",
+            "plan": None,
+            "ref": args.ref,
+            "source_commit": src_commit,
+            "harness_commit": hrn_commit,
+            "result": cell_result,
+            "reusable": True,
+            "imported": True,
+            "started": ended_at,
+            "ended": ended_at,
+            "executor": camp.executor,
+            "overlay": arm_overlay_rec if arm_overlay_rec else None,
+            "env": arm_env,
+            "stats": None,
+            "coverage_sidecar": None,
+            "items": imported_items,
+            "extra_items": [],
+        }
+        write_json(camp.dir / receipt_rel, receipt)
+        receipt["_path"] = receipt_rel
+        append_receipts_index(camp, receipt)
+        camp.emit("receipts-import", cell=args.cell, n=number, result=cell_result, receipt=receipt_rel,
+                  ref=args.ref, items=len(imported_items))
+        return {
+            "ok": True, "cell": args.cell, "n": number, "result": cell_result,
+            "receipt": receipt_rel, "imported": True, "items": len(imported_items),
+        }
+
+
+def run_gate_verify_cell(camp: Campaign, group: str, cell: dict) -> dict:
+    """Integrate a verify cell with run.plan into gate run (local run.cmd or standing external receipt)."""
+    cell_name = cell["cell"]
+    check_name = f"verify:{cell_name}"
+    run_cfg = cell.get("run") or {}
+    plan_cfg = run_cfg.get("plan") or {}
+    run_cmd = run_cfg.get("cmd")
+
+    if isinstance(run_cmd, str) and run_cmd.strip():
+        plan_res = create_verify_plan(camp, cell_name)
+        plan_n = plan_res["n"]
+        if plan_res["reused_all"]:
+            close_res = close_verify_run(camp, cell_name, out=None, ref=f"gate:{group}:reused-all", plan_n=plan_n)
+            outcome = "reused" if close_res["result"] == "PASS" else ("error" if close_res["result"] == "ERROR" else "ran")
+            return {"check": check_name, "outcome": outcome, "result": close_res["result"],
+                    "receipt": close_res["receipt"], "via": None, "reason": "reused-all"}
+        out_dir = camp.dir / "logs" / f"verify-{cell_name}-{plan_n}-out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        log_rel = f"logs/verify-{cell_name}-{plan_n}.log"
+        plan_dir = camp.dir / "plans" / cell_name / str(plan_n)
+        timeout = run_cfg.get("timeout_s") or camp.budget("check_timeout_s")
+        done = execute(
+            run_cmd, camp.root, timeout, camp.dir / log_rel,
+            env={
+                "PM_VERIFY_CELL": cell_name,
+                "PM_VERIFY_PLAN": str(camp.dir / plan_res["plan"]),
+                "PM_VERIFY_PLAN_DIR": str(plan_dir),
+                "PM_VERIFY_OUT": str(out_dir),
+            },
+        )
+        if done["error"]:
+            return {"check": check_name, "outcome": "error", "result": "ERROR",
+                    "receipt": None, "via": None, "reason": done["error"]}
+        try:
+            close_res = close_verify_run(camp, cell_name, out=str(out_dir), ref=log_rel, plan_n=plan_n)
+        except (Refused, Usage) as exc:
+            return {"check": check_name, "outcome": "ran", "result": "FAIL",
+                    "receipt": None, "via": None, "reason": str(exc)}
+        outcome = "error" if close_res["result"] == "ERROR" else "ran"
+        return {"check": check_name, "outcome": outcome, "result": close_res["result"],
+                "receipt": close_res["receipt"], "via": None, "reason": None}
+
+    with camp.lock():
+        src_commit = resolve_commit(camp.root, str(plan_cfg.get("source_commit") or "HEAD"))
+        hrn_commit = resolve_commit(camp.root, str(plan_cfg.get("harness_commit") or src_commit))
+        standing = [
+            r for r in all_verify_receipts(camp)
+            if (r.get("cell") or r.get("check")) == cell_name
+            and camp.usable(r, cell_name)
+            and r.get("source_commit") == src_commit
+            and r.get("harness_commit") == hrn_commit
+        ]
+        if not standing:
+            return {"check": check_name, "outcome": "error", "result": "ERROR",
+                    "receipt": None, "via": None, "reason": "no-verify-receipt"}
+        latest = standing[-1]
+        res = latest.get("result")
+        if res == "PASS":
+            return {"check": check_name, "outcome": "reused", "result": "PASS",
+                    "receipt": latest["_path"], "via": None, "reason": "standing-verify-receipt"}
+        if res == "FAIL":
+            return {"check": check_name, "outcome": "ran", "result": "FAIL",
+                    "receipt": latest["_path"], "via": None, "reason": "standing-verify-fail"}
+        return {"check": check_name, "outcome": "error", "result": "ERROR",
+                "receipt": latest["_path"], "via": None, "reason": "standing-verify-error"}
+
+
 # --- status, actionable list, metrics -------------------------------------------
 
 def stale_checks(camp: Campaign, gate: dict) -> list[str]:
@@ -1627,6 +3064,20 @@ def stale_checks(camp: Campaign, gate: dict) -> list[str]:
         if not pointer or not (camp.dir / pointer).is_file():
             continue
         receipt = read_json(camp.dir / pointer)
+        check_id = str(item.get("check") or "")
+        if check_id.startswith("verify:") and receipt.get("kind") == "verify-items":
+            cell_name = check_id[len("verify:"):]
+            cell = next((c for c in camp.decl["cells"] if c.get("cell") == cell_name), None)
+            plan_cfg = ((cell or {}).get("run") or {}).get("plan") if isinstance((cell or {}).get("run"), dict) else None
+            if isinstance(plan_cfg, dict):
+                s_code, src_commit = git(camp.root, "rev-parse", "--verify",
+                                         f"{plan_cfg.get('source_commit') or 'HEAD'}^{{commit}}")
+                h_rev = plan_cfg.get("harness_commit") or (src_commit if s_code == 0 else "HEAD")
+                h_code, hrn_commit = git(camp.root, "rev-parse", "--verify", f"{h_rev}^{{commit}}")
+                if s_code == 0 and h_code == 0 and (
+                        receipt.get("source_commit") != src_commit or receipt.get("harness_commit") != hrn_commit):
+                    stale.append(check_id)
+            continue
         with contextlib.suppress(Usage):
             check = camp.check(item["check"])
             if not receipt.get("reusable"):
@@ -1756,6 +3207,8 @@ def build_status(camp: Campaign) -> dict:
                     phases[phase]["blocked_by"] = problems
         entry = {"cell": cell["cell"], "group": cell["group"], "state": cell["state"],
                  "review": cell["review"], "origin": cell["origin"], "phases": phases}
+        if cell.get("type"):
+            entry["type"] = cell["type"]
         if cell.get("requires"):
             entry["requires"] = cell["requires"]
             missing = misplaced(camp.decl, cell)
@@ -1867,7 +3320,7 @@ def state_digest(camp: Campaign) -> str:
         "executed": sum(1 for r in camp.all_receipts() if r.get("result") in ("PASS", "FAIL")),
         "reviews": sum(1 for e in camp.events() if e.get("event") == "review"),
     }
-    return hashlib.sha256(json.dumps(view, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return key_sha256(view)
 
 
 def directive(pm: str, item: dict, count: int, retries: int) -> tuple[str, str]:
@@ -1949,9 +3402,13 @@ def phase_overdue(started: str | None, moment: str, budget_seconds: float, spans
     return elapsed - covered_seconds(spans, started, moment) > budget_seconds
 
 
-def hook_decision(camp: Campaign, payload: dict) -> dict | None:
+def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dict | None:
     """Return {'mode': 'guide'|'block', 'text': ...} to keep the agent going, or None to let it stop."""
-    session = str(payload.get("session_id") or "unknown")
+    if harness == "agy":
+        term = str(payload.get("terminationReason") or "").strip()
+        if term and term != "NO_TOOL_CALL":
+            return None
+    session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     monitor = camp.monitor()
     if monitor["session"] and monitor["session"] != session:
         return None                                                    # rule 2
@@ -1967,7 +3424,8 @@ def hook_decision(camp: Campaign, payload: dict) -> dict | None:
     hitls = camp.hitls()
     overdue = next((item for item in items if item["kind"] == "phase-running" and phase_overdue(
         item.get("started"), moment, budget, pauses + answered_waits(hitls, item["cell"]))), None)
-    if payload.get("background_tasks") and overdue is None:
+    has_bg = bool(payload.get("background_tasks")) or (harness == "agy" and payload.get("fullyIdle") is False)
+    if has_bg and overdue is None:
         return None                                                    # rule 4
     digest = state_digest(camp)
     changed = monitor["digest"] != digest
@@ -2010,6 +3468,13 @@ def hook_decision(camp: Campaign, payload: dict) -> dict | None:
     return {"mode": "guide", "text": text}
 
 
+def _emit_hook_noop(harness: str) -> None:
+    """Emit an empty JSON object for harnesses whose Stop hook expects valid JSON on stdout."""
+    if harness == "agy":
+        sys.stdout.write("{}\n")
+        sys.stdout.flush()
+
+
 def stop_hook(base: Path, harness: str, executor: str) -> None:
     """Never exits non-zero: exit code 2 would be read by the harness as a block."""
     try:
@@ -2023,12 +3488,16 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
         try:
             camp = Campaign(base, executor)                            # rule 1
         except Usage:
+            _emit_hook_noop(harness)
             return
         with camp.lock(wait=5):
-            decision = hook_decision(camp, payload)
+            decision = hook_decision(camp, payload, harness)
         if decision is None:
+            _emit_hook_noop(harness)
             return
-        if harness == "claude" and decision["mode"] == "guide":
+        if harness == "agy":
+            out = {"decision": "continue", "reason": decision["text"]}
+        elif harness == "claude" and decision["mode"] == "guide":
             out = {"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": decision["text"]}}
         else:
             out = {"decision": "block", "reason": decision["text"]}
@@ -2036,17 +3505,33 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
         sys.stdout.flush()
     except BaseException as exc:  # noqa: BLE001 - the hook must not block on its own failure
         sys.stderr.write(f"[{TOOL}] stop-hook error, not blocking: {type(exc).__name__}: {exc}\n")
+        try:
+            _emit_hook_noop(harness)
+        except OSError as write_exc:
+            sys.stderr.write(f"[{TOOL}] stop-hook noop write error: {write_exc}\n")
 
 
 # --- init --------------------------------------------------------------------------
 
-HOOK_FILES = {"claude": Path(".claude") / "settings.local.json", "codex": Path(".codex") / "hooks.json"}
+HOOK_FILES = {
+    "claude": Path(".claude") / "settings.local.json",
+    "codex": Path(".codex") / "hooks.json",
+    "agy": Path(".agents") / "hooks.json",
+}
 IGNORE_HINT = ("campaigns/*", "!campaigns/README.md", "!campaigns/_template/")
 
 
 def hook_snippet(harness: str) -> dict:
     """The Stop hook entry for one harness, pointing at this skill folder."""
     script = SKILL_DIR / "scripts" / "pm.py"
+    if harness == "agy":
+        try:
+            script.relative_to(REPO)
+            rel = Path(os.path.relpath(script, REPO / ".agents")).as_posix()
+        except ValueError:
+            rel = str(script)
+        command = f"python3 -B {rel} stop-hook --harness agy"
+        return {TOOL: {"Stop": [{"type": "command", "command": command, "timeout": 30}]}}
     try:
         rel = script.relative_to(REPO).as_posix()
     except ValueError:
@@ -2076,7 +3561,12 @@ def cmd_init(base: Path, args: argparse.Namespace) -> dict:
         if args.apply:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(item.read_bytes())
-    harnesses = ("claude", "codex") if args.harness == "both" else (args.harness,)
+    if args.harness == "both":
+        harnesses: tuple[str, ...] = ("claude", "codex")
+    elif args.harness == "all":
+        harnesses = ("claude", "codex", "agy")
+    else:
+        harnesses = (args.harness,)
     hooks = []
     for harness in harnesses:
         path = REPO / HOOK_FILES[harness]
@@ -2170,8 +3660,27 @@ def build_parser() -> argparse.ArgumentParser:
     target.add_argument("--final", action="store_true")
     leaf(hitl, "answer", cmd_hitl_answer, arg("id"), arg("--ref", default=None), arg("--allow", action="store_true"))
     leaf(branch("monitor"), "reset", cmd_monitor_reset)
-    leaf(top, "stop-hook", None, arg("--harness", choices=("claude", "codex"), required=True))
-    leaf(top, "init", None, arg("--harness", choices=("claude", "codex", "both"), default="both"),
+    cell_type = branch("type")
+    leaf(cell_type, "set", cmd_type_set, arg("cell"), arg("type"), arg("--reason", required=True))
+    leaf(cell_type, "backfill", cmd_type_backfill, arg("--apply", action="store_true"))
+    verify = branch("verify")
+    leaf(verify, "plan", cmd_verify_plan, arg("cell"), arg("--full", action="store_true"),
+         arg("--reason", default=None), arg("--overlay-ref", default=None),
+         arg("--source-commit", default=None), arg("--harness-commit", default=None))
+    leaf(verify, "close", cmd_verify_close, arg("cell"), arg("--out", default=None),
+         arg("--ref", required=True), arg("--plan", type=int, default=None),
+         arg("--manifest", default=None), arg("--manifest-root", default=None),
+         arg("--stats", default=None), arg("--allow-extra", action="store_true"))
+    leaf(branch("index"), "rebuild", cmd_index_rebuild)
+    leaf(top, "history", cmd_history, arg("--item", required=True),
+         arg("--axis", action="append", default=[]), arg("--cell", default=None))
+    receipts = branch("receipts")
+    leaf(receipts, "import", cmd_receipts_import, arg("cell"), arg("--out", required=True),
+         arg("--ref", required=True), arg("--source-commit", default=None),
+         arg("--harness-commit", default=None), arg("--manifest", default=None),
+         arg("--manifest-root", default=None))
+    leaf(top, "stop-hook", None, arg("--harness", choices=("claude", "codex", "agy"), required=True))
+    leaf(top, "init", None, arg("--harness", choices=("claude", "codex", "agy", "both", "all"), default="both"),
          arg("--apply", action="store_true"))
     return parser
 

@@ -33,6 +33,9 @@ Rules (name, what fails):
                            reference names something the declaration lacks
   gate-not-proven          (instance only) a gate is passed but a check result is
                            not PASS/reused/covered or its receipt file is missing
+  cell-type-invalid        (instance only) cell.type is outside build/verify/diagnose/measure,
+                           or type_enforced is true and cell.type is missing
+  cell-type-contradiction  (instance only) cell.type contradicts run or group checks
 
 The declaration must be schema_version 2; anything else is unreadable (exit 2).
 
@@ -96,6 +99,7 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 STATUS_SUFFIX = ".status.json"
 SCHEMA_VERSION = 2
 CELL_STATES = ("open", "closed", "cancelled", "stopped", "waiting")
+CELL_TYPES = ("build", "verify", "diagnose", "measure")
 ORIGINS = ("plan", "auto")
 EXECUTOR_TOOL = "progress-monitor"
 DEFAULT_AUTO_CELLS = 5
@@ -106,6 +110,7 @@ RULES = (
     "declared-missing", "placeholder-left", "no-cells",
     "done-unrecorded", "closed-without-gate", "structure-unlogged", "auto-cap-exceeded",
     "check-duplicate", "ref-invalid", "gate-not-proven",
+    "cell-type-invalid", "cell-type-contradiction",
 )
 
 
@@ -146,6 +151,8 @@ def read_declaration(target: Path, template: bool) -> dict:
         raise Unreadable("campaign.json: review.round_cap must be a positive integer")
     if not isinstance(decl.get("budgets", {}), dict):
         raise Unreadable("campaign.json: budgets must be an object")
+    if "type_enforced" in decl and not isinstance(decl["type_enforced"], bool):
+        raise Unreadable("campaign.json: type_enforced must be a boolean")
     target_decl = decl.get("target")
     if (not isinstance(target_decl, dict) or blank(target_decl.get("root"))
             or not isinstance(target_decl.get("env_probe", []), list)):
@@ -485,6 +492,46 @@ def load_gate(target: Path, group: str) -> dict | None:
     return data
 
 
+def check_cell_types(decl: dict, add) -> None:
+    rel = "campaign.json"
+    enforced = bool(decl.get("type_enforced", False))
+    group_checks = {entry["group"]: list(entry.get("checks") or []) for entry in decl["groups"]}
+    for entry in decl["cells"]:
+        name = entry["cell"]
+        ctype = entry.get("type")
+        if ctype is None or (isinstance(ctype, str) and not ctype.strip()):
+            if enforced:
+                add("cell-type-invalid", rel, f"cell {name!r} lacks type while type_enforced is true")
+            continue
+        if not isinstance(ctype, str) or ctype not in CELL_TYPES:
+            add("cell-type-invalid", rel, f"cell {name!r} has invalid type {ctype!r}")
+            continue
+        run_cfg = entry.get("run")
+        has_run = isinstance(run_cfg, dict) and bool(run_cfg)
+        has_plan = isinstance(run_cfg, dict) and run_cfg.get("plan") is not None
+        checks = group_checks.get(entry["group"], [])
+        if ctype == "verify" and not has_run and not checks:
+            add("cell-type-contradiction", rel, f"verify cell {name!r} has neither run nor group checks")
+        elif ctype == "measure" and run_cfg is not None:
+            if not isinstance(run_cfg, dict) or run_cfg.get("kind") != "measure" or has_plan:
+                add("cell-type-contradiction", rel, f"measure cell {name!r} run must have kind 'measure' and no run.plan")
+        elif ctype == "diagnose" and has_plan:
+            add("cell-type-contradiction", rel, f"diagnose cell {name!r} cannot declare run.plan")
+
+
+def verify_plan_cells_for_group(decl: dict, group: str) -> list[str]:
+    enforced = bool(decl.get("type_enforced", False))
+    found = []
+    for entry in decl["cells"]:
+        if entry.get("group") != group or entry.get("state", "open") == "cancelled":
+            continue
+        run_cfg = entry.get("run")
+        has_plan = isinstance(run_cfg, dict) and isinstance(run_cfg.get("plan"), dict)
+        if has_plan and (entry.get("type") == "verify" or (not enforced and entry.get("type") is None)):
+            found.append(entry["cell"])
+    return found
+
+
 def check_gates(target: Path, decl: dict, add) -> None:
     for entry in decl["cells"]:
         if entry.get("state") != "closed":
@@ -505,6 +552,8 @@ def check_gates(target: Path, decl: dict, add) -> None:
             continue
         rel = f"gates/{path.name}"
         results = [item for item in gate.get("checks") or [] if isinstance(item, dict)]
+        if not results:
+            add("gate-not-proven", rel, "passed gate has no check or verify results")
         for item in results:
             outcome = item.get("outcome")
             proven = outcome in ("reused", "covered") or (outcome in ("ran", "forced") and item.get("result") == "PASS")
@@ -515,10 +564,22 @@ def check_gates(target: Path, decl: dict, add) -> None:
             pointer = item.get("via") if outcome == "covered" else item.get("receipt")
             if blank(pointer) or not (target / pointer).is_file():
                 add("gate-not-proven", rel, f"check {item.get('check')!r} points at a missing receipt: {pointer!r}")
+                continue
+            check_id = str(item.get("check") or "")
+            if check_id.startswith("verify:"):
+                rec = load_json(target / pointer)
+                if not isinstance(rec, dict) or rec.get("kind") != "verify-items" or rec.get("result") != "PASS":
+                    add("gate-not-proven", rel,
+                        f"verify check {check_id!r} receipt is not a passing verify-items receipt: {pointer!r}")
         recorded = {item.get("check") for item in results}
         for name in declared.get(group, []):
             if name not in recorded:
                 add("gate-not-proven", rel, f"check {name!r} has no result in a passed gate")
+        if group != FINAL_GATE:
+            for cname in verify_plan_cells_for_group(decl, group):
+                vname = f"verify:{cname}"
+                if vname not in recorded:
+                    add("gate-not-proven", rel, f"verify cell {cname!r} has no result in a passed gate")
 
 
 def check(target: Path, root: Path, template: bool) -> list[dict]:
@@ -555,6 +616,7 @@ def check(target: Path, root: Path, template: bool) -> list[dict]:
         events = read_events(target / "journey.jsonl")
         check_refs(decl, add)
         check_duplicates(decl, add)
+        check_cell_types(decl, add)
         check_structure(decl, events, add)
         check_auto_cap(decl, events, add)
         check_gates(target, decl, add)
@@ -600,14 +662,15 @@ def build_valid_instance(template_dir: Path, root: Path) -> Path:
                           {"group": "g-two", "checks": ["style"]},
                           {"group": "g-three", "checks": ["style"]}]
         decl["final"] = {"checks": ["unit", "style"]}
+        decl["type_enforced"] = True
         decl["cells"] = [
-            {"cell": "alpha", "goal": "first unit", "group": "g-one", "needs": [], "review": "none",
+            {"cell": "alpha", "goal": "first unit", "group": "g-one", "type": "build", "needs": [], "review": "none",
              "origin": "plan", "parent": None, "state": "closed"},
-            {"cell": "beta", "goal": "second unit", "group": "g-two", "needs": ["alpha"], "review": "judgment",
+            {"cell": "beta", "goal": "second unit", "group": "g-two", "type": "build", "needs": ["alpha"], "review": "judgment",
              "origin": "plan", "parent": None, "state": "open"},
-            {"cell": "gamma", "goal": "found on the way", "group": "g-three", "needs": [], "review": "none",
+            {"cell": "gamma", "goal": "found on the way", "group": "g-three", "type": "build", "needs": [], "review": "none",
              "origin": "auto", "parent": None, "state": "open"},
-            {"cell": "delta", "goal": "split from beta, dropped", "group": "g-two", "needs": [],
+            {"cell": "delta", "goal": "split from beta, dropped", "group": "g-two", "type": "build", "needs": [],
              "review": "judgment", "origin": "auto", "parent": "beta", "state": "cancelled"},
         ]
     edit_json(instance / "campaign.json", declare)
@@ -719,7 +782,7 @@ def control_cases(phases: list[str]) -> dict[str, tuple[str, object]]:
     def add_unlogged_cell(inst: Path) -> None:
         shutil.copytree(inst / "cells" / "gamma", inst / "cells" / "epsilon")
         edit_json(inst / "campaign.json", lambda decl: decl["cells"].append(
-            {"cell": "epsilon", "goal": "slipped in", "group": "g-three", "needs": [], "review": "none",
+            {"cell": "epsilon", "goal": "slipped in", "group": "g-three", "type": "build", "needs": [], "review": "none",
              "origin": "auto", "parent": None, "state": "open"}))
 
     return {
@@ -765,6 +828,14 @@ def control_cases(phases: list[str]) -> dict[str, tuple[str, object]]:
         "ref-final-unknown": ("ref-invalid", declaration(lambda d: d["final"].update(checks=["absent"]))),
         "gate-result-not-pass": ("gate-not-proven", gate(lambda d: d["checks"][0].update(result="FAIL"))),
         "gate-receipt-absent": ("gate-not-proven", lambda inst: (inst / "receipts" / "unit" / "1.json").unlink()),
+        "cell-type-missing": ("cell-type-invalid", declaration(lambda d: cell_entry(d, "beta").pop("type", None))),
+        "cell-type-invalid": ("cell-type-invalid", declaration(lambda d: cell_entry(d, "beta").update(type="invalid"))),
+        "cell-type-contradiction-verify": ("cell-type-contradiction", declaration(
+            lambda d: (cell_entry(d, "gamma").update(type="verify"), d["groups"][2].update(checks=[])))),
+        "cell-type-contradiction-measure": ("cell-type-contradiction", declaration(
+            lambda d: cell_entry(d, "beta").update(type="measure", run={"kind": "functional"}))),
+        "cell-type-contradiction-diagnose": ("cell-type-contradiction", declaration(
+            lambda d: cell_entry(d, "beta").update(type="diagnose", run={"plan": {"catalog": "cat.json"}}))),
     }
 
 
