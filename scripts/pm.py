@@ -2010,14 +2010,18 @@ def parse_diff_changes(root: Path, prev_commit: str, curr_commit: str,
         status = parts[0]
         if status.startswith("A") or status.startswith("D"):
             added_or_deleted.append(normalize_rel_path(parts[1]))
-    code, diff_out = git_raw(root, "-c", "core.quotepath=false", "diff", "-U0", "--no-color", "-M",
-                             prev_commit, curr_commit, *path_args)
+    code, diff_out = git_raw(root, "-c", "core.quotepath=false", "-c", "diff.noprefix=false",
+                             "diff", "-U0", "--no-color", "-M", prev_commit, curr_commit, *path_args)
     if code != 0:
         raise Usage(f"git diff -U0 failed between {prev_commit} and {curr_commit}")
     modified: dict[str, set[int]] = {}
     current_old: str | None = None
+    in_header = False
     for line in diff_out.splitlines():
-        if line.startswith("--- "):
+        if line.startswith("diff --git "):
+            in_header = True
+            current_old = None
+        elif in_header and line.startswith("--- "):
             raw_path = line[4:].split("\t", 1)[0].strip()
             if raw_path == "/dev/null":
                 current_old = None
@@ -2025,7 +2029,10 @@ def parse_diff_changes(root: Path, prev_commit: str, curr_commit: str,
                 current_old = normalize_rel_path(raw_path[2:])
             else:
                 current_old = normalize_rel_path(raw_path)
-        elif line.startswith("@@ ") and current_old is not None:
+        elif line.startswith("@@ "):
+            in_header = False
+            if current_old is None:
+                continue
             match = HUNK_RE.match(line)
             if not match:
                 continue

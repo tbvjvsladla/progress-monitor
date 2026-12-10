@@ -1787,6 +1787,35 @@ class VerifyPlanCloseTests(unittest.TestCase):
         by_arm4 = {r["arm"]: r for r in p4["items"]}
         self.assertEqual(by_arm4["arm-a"]["why"], ["no-prior-result"])
 
+    def test_diff_deleted_double_dash_line_does_not_clobber_header(self):
+        sb = Sandbox(self)
+        sb.commit("a/query.sql", "-- header comment\nSELECT 1;\nSELECT 2;\nSELECT 3;\n", "add sql")
+        cat = {"items": [{"id": "item.sql", "layer": "core", "applies": "any"}]}
+        sb.commit("catalog.json", json.dumps(cat, indent=2) + "\n", "add catalog")
+        plan_cfg = {
+            "catalog": "catalog.json",
+            "layer": "core",
+            "deps_root": "a",
+            "arms": [{"arm": "arm1", "axes": {}}],
+        }
+        sb.set_cell("b1", type="verify", run={"kind": "functional", "plan": plan_cfg})
+        sb.ok("verify", "plan", "b1")
+
+        out1 = sb.tmp / "out_sql1"
+        out1.mkdir()
+        sb.write(out1 / "items.json", {"items": [{"item": "item.sql", "result": "PASS"}]})
+        sb.write(out1 / "coverage.json", {
+            "items": {"item.sql": {"status": "complete", "files": {"a/query.sql": [4]}}}
+        })
+        sb.ok("verify", "close", "b1", "--out", str(out1), "--ref", "runs/sql1.md")
+
+        sb.git("config", "diff.noprefix", "true")
+        sb.commit("a/query.sql", "SELECT 1;\nSELECT 2;\nSELECT 4;\n", "delete -- line and edit covered line 4")
+        p2 = sb.ok("verify", "plan", "b1")
+        self.assertFalse(p2["reused_all"])
+        self.assertEqual(p2["items"][0]["disposition"], "run")
+        self.assertEqual(p2["items"][0]["why"], ["covered-line: a/query.sql:4"])
+
 
 class VerifyIntegrationTests(unittest.TestCase):
     """index rebuild, history, receipts import + manifest, and gate run integration."""
