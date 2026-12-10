@@ -348,7 +348,7 @@
     },
     {
       "path": "src/verify.rs",
-      "bytes": 117820,
+      "bytes": 117934,
       "mode": "0644"
     },
     {
@@ -418,7 +418,7 @@
     },
     {
       "path": "tests/verify.rs",
-      "bytes": 28990,
+      "bytes": 31272,
       "mode": "0644"
     }
   ]

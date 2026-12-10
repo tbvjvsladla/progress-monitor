@@ -910,3 +910,86 @@ fn agy_stop_hook_contract_and_init_all() {
         .unwrap()
         .contains("stop-hook --harness agy"));
 }
+
+#[test]
+fn verify_close_corrupted_plan_returns_key_error() {
+    let (sb, _) = setup_verify_sandbox();
+    let plan_dir = sb.inst.join("plans/b1/1");
+    fs::create_dir_all(&plan_dir).unwrap();
+    let out_dir = sb.tmp.join("corrupt_out");
+    fs::create_dir(&out_dir).unwrap();
+    Sandbox::write(&out_dir.join("items.json"), &json!({"items": []}));
+
+    let cases = [
+        (
+            "arm",
+            json!({
+                "arms": [{}],
+                "items": [],
+                "reused_all": true,
+            }),
+        ),
+        (
+            "arm",
+            json!({
+                "arms": [{"arm": "arm1", "axes": {}}],
+                "items": [{}],
+                "reused_all": true,
+            }),
+        ),
+        (
+            "disposition",
+            json!({
+                "arms": [{"arm": "arm1", "axes": {}}],
+                "items": [{"arm": "arm1"}],
+                "reused_all": true,
+            }),
+        ),
+        (
+            "item",
+            json!({
+                "arms": [{"arm": "arm1", "axes": {}}],
+                "items": [{"arm": "arm1", "disposition": "run"}],
+                "reused_all": false,
+            }),
+        ),
+        (
+            "axes",
+            json!({
+                "arms": [{"arm": "arm1", "axes": {}}],
+                "items": [{"arm": "arm1", "item": "item.cov", "disposition": "run"}],
+                "reused_all": false,
+            }),
+        ),
+        (
+            "axes",
+            json!({
+                "arms": [{"arm": "arm1", "axes": {}}],
+                "items": [{"arm": "arm1", "item": "item.cov", "disposition": "reused"}],
+                "reused_all": true,
+            }),
+        ),
+    ];
+
+    for (missing_key, plan_doc) in cases {
+        Sandbox::write(&plan_dir.join("plan.json"), &plan_doc);
+        let err = sb.no_code(
+            &[
+                "verify",
+                "close",
+                "b1",
+                "--out",
+                &s(&out_dir),
+                "--ref",
+                "runs/corrupt.md",
+            ],
+            2,
+        );
+        assert_eq!(err["ok"], false);
+        assert_eq!(
+            err["error"],
+            format!("KeyError: '{missing_key}'"),
+            "plan_doc={plan_doc}"
+        );
+    }
+}

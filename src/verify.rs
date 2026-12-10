@@ -2272,12 +2272,12 @@ pub fn close_verify_run(
 
     let mut rows_by_arm: HashMap<String, Vec<&Obj>> = HashMap::new();
     for a in &arms {
-        rows_by_arm.insert(py_str(&a["arm"]), Vec::new());
+        rows_by_arm.insert(py_str(need(a, "arm")?), Vec::new());
     }
     for row in plan_rows {
         if let Some(map) = row.as_object() {
             rows_by_arm
-                .entry(py_str(&map["arm"]))
+                .entry(py_str(need(map, "arm")?))
                 .or_default()
                 .push(map);
         }
@@ -2294,19 +2294,16 @@ pub fn close_verify_run(
     let mut extra_items: Vec<Obj> = Vec::new();
 
     for arm_entry in &arms {
-        let arm_id = py_str(&arm_entry["arm"]);
-        let expected_run: HashSet<String> = rows_by_arm
-            .get(&arm_id)
-            .map(|rows| {
-                rows.iter()
-                    .filter(|r| {
-                        eq_str(r.get("disposition"), "run")
-                            || eq_str(r.get("disposition"), "flaky-run")
-                    })
-                    .map(|r| py_str(&r["item"]))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let arm_id = py_str(need(arm_entry, "arm")?);
+        let mut expected_run: HashSet<String> = HashSet::new();
+        if let Some(rows) = rows_by_arm.get(&arm_id) {
+            for r in rows {
+                let disp = need(r, "disposition")?;
+                if eq_str(Some(disp), "run") || eq_str(Some(disp), "flaky-run") {
+                    expected_run.insert(py_str(need(r, "item")?));
+                }
+            }
+        }
         let mut observed_map = HashMap::new();
         if let Some(root_dir) = out_root.as_deref() {
             let (loaded_items, items_env) = load_arm_items_file(root_dir, &arm_id, single_arm)?;
@@ -2346,12 +2343,13 @@ pub fn close_verify_run(
                 arm_overlay_path.insert(arm_id.clone(), ov_path);
             }
             for obs in loaded_items.unwrap_or_default() {
-                let item_id = py_str(&obs["item"]);
+                let item_id = py_str(need(&obs, "item")?);
                 if !expected_run.contains(&item_id) {
+                    let obs_result = need(&obs, "result")?;
                     unexpected.push(json!({
                         "arm": arm_id,
                         "item": item_id,
-                        "result": obs["result"],
+                        "result": obs_result,
                     }));
                     if opts.allow_extra {
                         extra_items.push(obj([
@@ -2366,7 +2364,7 @@ pub fn close_verify_run(
                             ),
                             ("item_key_sha256", Value::Null),
                             ("disposition", Value::from("extra")),
-                            ("result", obs["result"].clone()),
+                            ("result", obs_result.clone()),
                             ("reusable", Value::Bool(false)),
                             ("extra", Value::Bool(true)),
                             ("accepted", Value::Null),
@@ -2408,9 +2406,9 @@ pub fn close_verify_run(
         let Some(row) = row_val.as_object() else {
             continue;
         };
-        let arm_id = py_str(&row["arm"]);
-        let item_id = py_str(&row["item"]);
-        let disp = py_str(&row["disposition"]);
+        let arm_id = py_str(need(row, "arm")?);
+        let item_id = py_str(need(row, "item")?);
+        let disp = py_str(need(row, "disposition")?);
         let item_rec = if disp == "run" || disp == "flaky-run" {
             let obs = arm_observed.get(&arm_id).and_then(|m| m.get(&item_id));
             let eff_overlay = plan_overlay
@@ -2421,10 +2419,10 @@ pub fn close_verify_run(
                 None => obj([
                     ("arm", Value::from(arm_id.as_str())),
                     ("item", Value::from(item_id.as_str())),
-                    ("axes", row["axes"].clone()),
-                    ("item_key_sha256", row["item_key_sha256"].clone()),
+                    ("axes", need(row, "axes")?.clone()),
+                    ("item_key_sha256", need(row, "item_key_sha256")?.clone()),
                     ("disposition", Value::from(disp.as_str())),
-                    ("why", row["why"].clone()),
+                    ("why", need(row, "why")?.clone()),
                     ("result", Value::from("ERROR")),
                     ("error", Value::from("missing-from-output")),
                     (
@@ -2443,14 +2441,14 @@ pub fn close_verify_run(
                     let mut item_cov_ref = Value::Null;
                     let mut cov_status = "none".to_string();
                     if let Some(info) = cov_info {
-                        cov_status = py_str(&info["status"]);
+                        cov_status = py_str(need(info, "status")?);
                         cov_sidecar_items.insert(
                             format!("{arm_id}::{item_id}"),
                             Value::Object(obj([
                                 ("arm", Value::from(arm_id.as_str())),
                                 ("item", Value::from(item_id.as_str())),
                                 ("status", Value::from(cov_status.as_str())),
-                                ("files", info["files"].clone()),
+                                ("files", need(info, "files")?.clone()),
                             ])),
                         );
                         item_cov_ref = Value::from(cov_rel.as_str());
@@ -2458,11 +2456,11 @@ pub fn close_verify_run(
                     obj([
                         ("arm", Value::from(arm_id.as_str())),
                         ("item", Value::from(item_id.as_str())),
-                        ("axes", row["axes"].clone()),
-                        ("item_key_sha256", row["item_key_sha256"].clone()),
+                        ("axes", need(row, "axes")?.clone()),
+                        ("item_key_sha256", need(row, "item_key_sha256")?.clone()),
                         ("disposition", Value::from(disp.as_str())),
-                        ("why", row["why"].clone()),
-                        ("result", obs["result"].clone()),
+                        ("why", need(row, "why")?.clone()),
+                        ("result", need(obs, "result")?.clone()),
                         ("error", obs.get("error").cloned().unwrap_or(Value::Null)),
                         ("detail", obs.get("detail").cloned().unwrap_or(Value::Null)),
                         (
@@ -2510,8 +2508,8 @@ pub fn close_verify_run(
             obj([
                 ("arm", Value::from(arm_id.as_str())),
                 ("item", Value::from(item_id.as_str())),
-                ("axes", row["axes"].clone()),
-                ("item_key_sha256", row["item_key_sha256"].clone()),
+                ("axes", need(row, "axes")?.clone()),
+                ("item_key_sha256", need(row, "item_key_sha256")?.clone()),
                 ("disposition", Value::from(disp.as_str())),
                 ("why", why),
                 ("result", res),
@@ -2581,7 +2579,7 @@ pub fn close_verify_run(
         None if !arm_overlay_rec.is_empty() => {
             let mut m = Obj::new();
             for arm_entry in &arms {
-                let arm_id = py_str(&arm_entry["arm"]);
+                let arm_id = py_str(need(arm_entry, "arm")?);
                 if let Some(ov) = arm_overlay_rec.get(&arm_id) {
                     m.insert(arm_id, ov.clone());
                 }
