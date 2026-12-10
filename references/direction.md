@@ -14,9 +14,10 @@ plan은 큰 분류(범위, 검사와 기준, 검토 표시, 상한)만 정한다
 
 ## 스스로 하는 조정
 
-- **새 cell**: `cell add <spec.json>`. 입력은 `cell`, `goal`, `group`, `parent`, `needs`, `reason`과 단계별 증명(`prepare`, `change`의 `check`·`expect`)이다. 선언에 없는 묶음이면 `group_checks`(선언에 있는 검사의 id)로 새 묶음을 함께 만든다.
+- **새 cell**: `cell add <spec.json>`. 입력은 `cell`, `goal`, `group`, `parent`, `needs`, `reason`과 단계별 증명(`prepare`, `change`의 `check`·`expect`), 선택 `type`(`build`·`verify`·`diagnose`·`measure`, `type_enforced: true`이면 필수)·`run`·`requires`다. 선언에 없는 묶음이면 `group_checks`(선언에 있는 검사의 id; `run.plan`을 가진 `verify` 셀이면 빈 목록 허용)로 새 묶음을 함께 만든다.
   - 스스로 만드는 cell의 수는 `auto_cells`까지다. 상한에 닿으면 실행기가 거절하고 사람에게 넘기는 사건을 쓴다.
   - 다른 cell에서 갈라져 나온 cell은 `parent`를 적는다. 부모의 검토 표시와 회차를 물려받는다. 부모가 없는 새 cell은 검토 표시가 없다. 표시가 필요해 보이면 사람에게 넘긴다. 수행 중의 판단으로 표시를 더하지 않는다.
+- **셀 종류 변경·일괄 채우기**: `type set <cell> <type> --reason <사유>`로 기존 cell의 `type`을 설정하고(`cell-type-contradiction` 모순 검증 포함), `type backfill [--apply]`로 `type`이 없는 구형 cell을 분류해 채운다([verify.md](verify.md)).
 - **취소**: `cell cancel <cell> --reason`. 지우지 않고 `cancelled`와 사유를 남긴다. 멈췄거나 답을 기다리는 cell은 스스로 취소하지 못한다. 취소해도 묶음의 검사는 남는다. 취소한 cell의 대상을 다시 만들 때는 `parent`로 그 cell을 적는다. 검토 회차를 되돌리는 길로 쓰지 않는다.
 - **묶음 재편**: `cell move <cell> <group> --reason`. 없는 묶음이면 `--checks`로 만든다. 통과한 묶음에 구성원이 들어오거나 나가면 그 gate가 다시 열린다. 닫힌 cell은 옮길 수 없다. 먼저 `gate reopen`을 한다.
 - **접근 방법의 변경**: `event`로 `direction` 사건을 남기고 `cell.md`의 "막다른 길"과 "남은 계획"을 고쳐 쓴다.

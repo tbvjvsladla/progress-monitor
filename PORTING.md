@@ -556,3 +556,43 @@ Rust에만 있는 시험
 `PACKAGE_MANIFEST.json`은 이 절을 쓴 뒤 `target/release/package_manifest`로 다시 썼다(79 files, version 2.3.0).
 
 판정: **COMPLETE** (일시정지·재개와 캠페인 관리 개선 여섯 가지, 문서, 버전 2.3.0, MANIFEST 재생성, 이 절).
+
+## 2.4.0 — `logic-py` 1.4.0의 셀 종류·항목 단위 검증(`verify`)·`agy` 종료 훅
+
+이 절은 `logic-py` 1.4.0(`2cb73ca`)에 새로 들어온 기능을 `logic-rust` 2.3.0(`e029460`, 태그 `v2.3.0`)에 옮기고 패키징·문서·매니페스트를 갱신한 기록이다. 위의 c10~2.3.0 절은 2.3.0까지의 기록이라 고치지 않는다. 외부 크레이트는 기존 4종(`serde_json`, `sha2`, `libc`, `fancy-regex`) 외에 추가하지 않았고 `Cargo.lock`은 루트 패키지 버전(`2.4.0`)만 갱신했다.
+
+- 옮긴 기능: 셀 종류(`cells[].type` 4종, `type_enforced`, `type set`, `type backfill`), 항목 단위 시험 계획(`verify plan`), 3단 코드 변동 판별(줄 단위 실측 커버리지 ∩ `git diff` → 카탈로그 `deps` → `deps_root`), 오버레이 파일별 비교(디렉터리·`.tar`/`.tar.gz`/`.tgz`, `overlay_ignore_fields`), 계획 밖 항목 거부(`unexpected-items`, `--allow-extra`), 항목 영수증·커버리지 sidecar(`receipts/<cell>/<n>.coverage.json`), 결정론 색인(`receipts-index.jsonl`, `index rebuild`)·`history`·`receipts import`(외부 `--manifest` 대조 포함), `gate run` verify 셀 연계(`run.cmd` 자동 실행 및 외부 러너 영수증 반영), `check_campaign` 규칙(`cell-type-invalid`, `cell-type-contradiction`, `gate-not-proven` verify 영수증 허용), Antigravity CLI 종료 훅(`stop-hook --harness agy`, `init --harness agy|all`).
+- 「의도한 변경」 1~8은 이 판에도 그대로 적용된다. 예를 들어 `init --harness agy`의 `.agents/hooks.json` 명령은 `python3 -B` 없이 `<스킬 폴더>/target/release/pm stop-hook --harness agy`를 가리킨다.
+
+### 1.4.0 → 2.4.0 대응
+
+| 1.4.0(`logic-py`) | 2.4.0(`logic-rust`) |
+|---|---|
+| `scripts/pm.py`의 셀 종류(`type set`/`backfill`), `verify plan`/`verify close`, 3단 판별, 오버레이 비교, sidecar·색인·`history`·`receipts import`, `gate run` 연계 | `src/verify.rs` + `src/commands.rs`, `src/campaign.rs`, `src/status.rs`, `src/cli.rs`, `src/lib.rs`, `src/proc.rs`, `src/jsonio.rs` |
+| `scripts/pm.py`의 `stop-hook --harness agy`와 `init --harness agy\|all` | `src/hook.rs`, `src/init.rs` |
+| `scripts/check_campaign.py`의 `cell-type-invalid`, `cell-type-contradiction`, `gate-not-proven` verify 영수증 허용 및 음성 대조 | `src/lint/{mod,cli,declaration,rules,control}.rs` |
+| `scripts/sanitize_check.py`의 금지 프로젝트 식별자 5종 추가 및 단어 경계 | `src/sanitize.rs`(`baseline_patterns` 확장, `baseline_compat`의 앞·뒤 `\b` 양방향 유니코드 단어 경계 치환) |
+| `scripts/smoke_install.py`의 `agy` `init` 및 `stop-hook` 검증 단계 | `src/bin/smoke_install.rs` |
+| `tests/test_verify.py`, `tests/test_package.py` | `tests/verify.rs`(10건), `tests/package.rs`(14건: `agy`·`all` init, `type_enforced: true` 템플릿, 금지 식별자 9줄, `versions_agree` 2.4.0) |
+| 문서·참조·템플릿(`SKILL.md`, `README.md`, `references/verify.md` 신규, `references/{contract,direction,gate,hooks,monitor}.md`, `assets/campaigns/{README.md,_template/campaign.json}`) | 같은 경로(실행 경로는 `<스킬 폴더>/target/release/{pm,check_campaign}` 유지, `version: "2.4.0"`) |
+
+### 클린코드·무결성 적용 범위
+
+- 기존 Rust 크레이트(`v2.3.0`) 확장이므로 `rust-anything` 단위 루프(record·diff·gate)는 적용 대상 외(`NOT_APPLICABLE`, 바이너리 미설치)이며, `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, Python↔Rust 공유 픽스처 패리티 대조 및 클린코드 점검으로 품질을 확인했다.
+- `verify`의 `item_key_sha256`은 기존 `jsonio::digest` 헬퍼를 재사용해 캐시 키 식별자로만 쓰며, `verify close`/`receipts import`의 `--manifest` 대조는 외부 러너가 생성한 표준 `sha256sum` 규격 대조(`external_constraint`)다. `PACKAGE_MANIFEST.json`과 `smoke_install`은 digest 없이 바이트 직접 비교를 유지한다.
+
+### 시험과 검사
+
+툴체인: `rustc 1.98.1` / `cargo 1.98.1`(`RUSTUP_TOOLCHAIN=1.98.1`). 시험 개수: lib 단위 42건(위생 단위 시험 64→77건·유니코드 경계 12→14건으로 확장), 통합 100건(`verify` 10건 신규, `package` 12→14건; 기존 `final_run` 4, `flow_cases` 1, `hook` 9, `lint` 1, `pause` 13, `pause_cases` 1, `placement` 3, `rules` 19, `transitions` 25 유지).
+
+| 검사 | 결과 |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` | 통과 |
+| `cargo build --release --locked`, `cargo test --locked`(lib 단위 42건 + 통합 100건 = 142건) | 통과 |
+| `target/release/sanitize_check`, `target/release/package_manifest --check` | 통과(`SANITIZE OK (0 hits)`, `MANIFEST OK (82 files)`) |
+| `target/release/smoke_install` | `SMOKE-PASS` (`agy` init 및 `stop-hook` 포함 18단계) |
+| `PM_PROJECT_ROOT=. target/release/check_campaign` | `status: PASS`, `negative_control: PASS` |
+
+`PACKAGE_MANIFEST.json`은 이 절을 쓴 뒤 `cargo run --bin package_manifest`로 다시 썼다(82 files, version 2.4.0).
+
+판정: **COMPLETE** (1.4.0 핵심 포팅 및 2.4.0 패키징·문서·템플릿·위생·설치 연기·매니페스트, 이 절).

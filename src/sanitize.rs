@@ -38,6 +38,11 @@ fn baseline_patterns() -> [(String, bool); 5] {
         ["easy", "[_-]vllm"].concat(),
         ["vllm", "[_-]simulator"].concat(),
         ["her", "mes[_-]subagent"].concat(),
+        [r"\b", "ve", r"la\b"].concat(),
+        ["r9", "a[_-]act"].concat(),
+        ["Muse", "[_-]Glimmer"].concat(),
+        ["VELA_", "TF_SD_METHODS"].concat(),
+        ["okf", "[_-]check"].concat(),
     ];
     [
         (site_names.join("|"), true),
@@ -60,12 +65,16 @@ fn baseline_patterns() -> [(String, bool); 5] {
 ///
 /// - `\b`: the baseline word characters are `str.isalnum()` or `_` (letters and every
 ///   numeric character, not combining marks); the engine's `\w` adds marks and leaves
-///   out `No`/`Nl` numbers. Every `\b` here follows a letter, so it is "no word
-///   character next", written with the baseline's word set.
+///   out `No`/`Nl` numbers. Each `\b` is rewritten as a transition between a baseline
+///   word character and a non-word character so both leading and trailing boundaries
+///   match the baseline.
 /// - Ignoring case, the baseline also matches `i` with U+0130 and U+0131, which simple
 ///   case folding does not; `i` only occurs in the literal names.
 fn baseline_compat(pattern: &str, ignore_case: bool) -> String {
-    let pattern = pattern.replace(r"\b", r"(?![\p{L}\p{N}_])");
+    let pattern = pattern.replace(
+        r"\b",
+        r"(?:(?<![\p{L}\p{N}_])(?=[\p{L}\p{N}_])|(?<=[\p{L}\p{N}_])(?![\p{L}\p{N}_]))",
+    );
     if ignore_case {
         format!("(?i){}", pattern.replace('i', "[i\u{130}\u{131}]"))
     } else {
@@ -168,7 +177,7 @@ mod tests {
 
     /// Cases are written with `~` inside the token so this file stays clean; the
     /// expected names were taken from the baseline patterns on the same lines.
-    const CASES: [(&str, &[&str]); 64] = [
+    const CASES: [(&str, &[&str]); 77] = [
         ("10~.1.2.3", &["private_ip"]),
         ("110~.1.2.3", &[]),
         ("a10~.1.2.3", &["private_ip"]),
@@ -230,6 +239,19 @@ mod tests {
         ("her~mes-subagent", &["project_identifier"]),
         ("Her~mes_Subagent", &["project_identifier"]),
         ("her~mes.subagent", &[]),
+        ("ve~la", &["project_identifier"]),
+        ("VE~LA", &["project_identifier"]),
+        ("re~ve~lation", &[]),
+        ("no~ve~la", &[]),
+        ("ve~la2", &[]),
+        ("my_ve~la", &[]),
+        ("r9~a-act", &["project_identifier"]),
+        ("r9~a_act", &["project_identifier"]),
+        ("Muse~-Glimmer", &["project_identifier"]),
+        ("muse~_glimmer", &["project_identifier"]),
+        ("VELA_~TF_SD_METHODS", &["project_identifier"]),
+        ("okf~_check", &["project_identifier"]),
+        ("okf~-check", &["project_identifier"]),
         ("nothing here", &[]),
         ("me~@example.com\u{301}", &[]),
         ("10~.1.2.3\u{663}", &["private_ip"]),
@@ -246,7 +268,7 @@ mod tests {
     #[test]
     fn unicode_digits_folding_and_word_boundary_follow_the_baseline() {
         // Expected names taken from the baseline patterns on the same lines.
-        let cases: [(&str, &[&str]); 12] = [
+        let cases: [(&str, &[&str]); 14] = [
             ("10~.\u{663}.2.3", &["private_ip"]),
             ("10~.1.2.\u{1d7d1}", &["private_ip"]),
             ("10~.1.2.\u{b2}", &[]),
@@ -255,6 +277,8 @@ mod tests {
             ("KYUNGR\u{130}~NARA", &["site_name"]),
             ("ea\u{17f}y-vl~lm", &["project_identifier"]),
             ("vllm_s\u{130}mul~ator", &["project_identifier"]),
+            ("Muse-Gl\u{130}m~mer", &["project_identifier"]),
+            ("\u{5d0}ve~la", &[]),
             ("me~@example.com\u{b2}", &["email"]),
             ("me~@example.org\u{2160}.io", &["email"]),
             ("me~@example.com\u{903}", &[]),

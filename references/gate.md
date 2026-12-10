@@ -12,6 +12,7 @@
 ## gate를 돌리는 때
 
 - `gate run <group>`의 조건: gate가 `pending`이나 `failed`다. 취소되지 않은 구성원이 하나 이상이고 모두 `open`이며 `change`가 `done`이다. 아니면 거절한다(종료 1).
+- 묶음에 `run.plan`을 선언한 `verify` 셀이 있으면 선언한 `checks[]` 뒤에 `verify:<cell>` 항목으로 함께 평가한다. 묶음의 `checks`가 비어 있어도 소속 `verify` 셀에 `run.plan`이 있으면 gate를 돌릴 수 있다. `run.cmd`가 있으면 `verify plan → 실행 → verify close`를 자동 연계하고, `run.cmd`가 없는 외부 러너 셀은 현재 `source_commit`·`harness_commit`에 대한 서 있는 최신 유효 `verify-items` 영수증을 반영한다([verify.md](verify.md)).
 - gate를 돌리기 전에 대상의 변경을 커밋한다. 커밋되지 않은 입력으로 돌린 결과는 다시 쓸 수 없다(아래 규칙 1).
 - gate가 통과하면 그때의 구성원을 gate 기록에 적고 구성원을 닫는다. 닫히는 구성원은 둘이다.
   - 검토 표시가 없는 구성원

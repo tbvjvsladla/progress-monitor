@@ -124,6 +124,13 @@ fn stop_command(hooks_doc: &Value) -> String {
         .to_string()
 }
 
+fn agy_stop_command(hooks_doc: &Value) -> String {
+    hooks_doc["progress-monitor"]["Stop"][0]["command"]
+        .as_str()
+        .expect("an agy hook command")
+        .to_string()
+}
+
 // -- RootDetection
 
 #[test]
@@ -245,9 +252,69 @@ fn codex_hook_points_at_the_skill() {
 }
 
 #[test]
+fn agy_hook_points_at_the_skill() {
+    let inst = Installed::new(".agents/skills");
+    let (_, out) = inst.pm(&["init", "--apply", "--harness", "agy"]);
+    let text = fs::read_to_string(inst.root.join(".agents").join("hooks.json")).unwrap();
+    let data: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        agy_stop_command(&data),
+        "skills/progress-monitor/target/release/pm stop-hook --harness agy"
+    );
+    let harnesses: Vec<&str> = out["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["harness"].as_str().unwrap())
+        .collect();
+    assert_eq!(harnesses, ["agy"]);
+}
+
+#[test]
+fn all_harness_lays_three_hooks_while_both_stays_two() {
+    let inst_both = Installed::claude();
+    let (_, out_both) = inst_both.pm(&["init", "--apply"]);
+    let both_harnesses: Vec<&str> = out_both["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["harness"].as_str().unwrap())
+        .collect();
+    assert_eq!(both_harnesses, ["claude", "codex"]);
+    assert!(!inst_both.root.join(".agents").join("hooks.json").exists());
+
+    let inst_all = Installed::claude();
+    let (_, out_all) = inst_all.pm(&["init", "--apply", "--harness", "all"]);
+    let all_harnesses: Vec<&str> = out_all["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["harness"].as_str().unwrap())
+        .collect();
+    assert_eq!(all_harnesses, ["claude", "codex", "agy"]);
+    assert_eq!(states(&out_all["hooks"]), ["created"]);
+    let agy_text = fs::read_to_string(inst_all.root.join(".agents").join("hooks.json")).unwrap();
+    let agy_data: Value = serde_json::from_str(&agy_text).unwrap();
+    assert_eq!(
+        agy_stop_command(&agy_data),
+        "../.claude/skills/progress-monitor/target/release/pm stop-hook --harness agy"
+    );
+}
+
+#[test]
 fn laid_template_passes_lint() {
     let inst = Installed::claude();
     inst.pm(&["init", "--apply"]);
+    let decl_text = fs::read_to_string(
+        inst.root
+            .join("campaigns")
+            .join("_template")
+            .join("campaign.json"),
+    )
+    .unwrap();
+    let decl: Value = serde_json::from_str(&decl_text).unwrap();
+    assert_eq!(decl["type_enforced"], Value::Bool(true));
+    assert_eq!(decl["cells"][0]["type"], Value::from("build"));
     let done = run(&inst.tool("check_campaign"), &[], &inst.root, &[]);
     assert_eq!(done.status.code(), Some(0), "{}", stdout(&done));
     let out = json_of(&done);
@@ -279,6 +346,11 @@ fn sanitize_catches_planted_identifiers() {
         ["10.", "1.2.3"].concat(),
         ["me", "@", "corp.io"].concat(),
         ["val", "_agent"].concat(),
+        ["ve", "la"].concat(),
+        ["r9", "a-act"].concat(),
+        ["Muse", "-Glimmer"].concat(),
+        ["VELA_", "TF_SD_METHODS"].concat(),
+        ["okf", "_check"].concat(),
     ];
     fs::write(tmp.join("a.md"), planted.join("\n") + "\n").unwrap();
     let done = run(
@@ -289,8 +361,13 @@ fn sanitize_catches_planted_identifiers() {
     );
     let _ = fs::remove_dir_all(&tmp);
     assert_eq!(done.status.code(), Some(1));
+    let out = stdout(&done);
     for name in ["home_path", "private_ip", "email", "project_identifier"] {
-        assert!(stdout(&done).contains(name), "{name}: {}", stdout(&done));
+        assert!(out.contains(name), "{name}: {out}");
+    }
+    for line_no in 4..=planted.len() {
+        let marker = format!("a.md:{line_no}: project_identifier");
+        assert!(out.contains(&marker), "{marker}: {out}");
     }
 }
 

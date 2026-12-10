@@ -2,12 +2,13 @@
 //! synthetic campaign end to end.
 //!
 //! Steps: copy the skill folder to <tmp>/.claude/skills/progress-monitor (and link it from
-//! .agents/skills for Codex) with the executables next to this one in its target/release/,
-//! compare the copy with the package byte for byte, check an archive install of a tag with
-//! `package_manifest --check --against` (no digests), `init` dry-run then `--apply` then again (nothing is overwritten), lint the laid
+//! .agents/skills for Codex and Antigravity CLI) with the executables next to this one in
+//! its target/release/, compare the copy with the package byte for byte, check an archive
+//! install of a tag with `package_manifest --check --against` (no digests), `init` dry-run
+//! then `--apply` then again (nothing is overwritten) and `--harness agy`, lint the laid
 //! template, run the demo campaign from assets/examples through prepare -> change ->
-//! gate -> final, lint the instance, and call the Stop hook with and without
-//! campaigns/ACTIVE.
+//! gate -> final, lint the instance, and call the Stop hook (Claude, Codex, Antigravity CLI)
+//! with and without campaigns/ACTIVE.
 //!
 //! Prints SMOKE-PASS and exits 0 only when every step held. Needs git.
 //! Usage: target/release/smoke_install [--keep]
@@ -377,6 +378,25 @@ fn init_steps(s: &mut Smoke) -> Step<()> {
     fs::copy(&source, &readme).map_err(crash)?;
     s.ok("init keeps existing files");
 
+    let agy_init = s.pm(&["init", "--apply", "--harness", "agy"])?;
+    let agy_hooks = items(key(&agy_init, "hooks")?)?;
+    let agy_path = s.root.join(".agents").join("hooks.json");
+    if agy_hooks.len() != 1 || !is(&agy_hooks[0], "state", "created")? || !agy_path.is_file() {
+        return s.fail("init --apply --harness agy", agy_init);
+    }
+    let agy_doc = read_json(&agy_path)?;
+    let agy_cmd = key(
+        index(key(key(&agy_doc, "progress-monitor")?, "Stop")?, 0)?,
+        "command",
+    )?;
+    let agy_cmd_text = py_str(agy_cmd);
+    if !agy_cmd_text.contains("../.claude/skills/progress-monitor/target/release/pm")
+        || !agy_cmd_text.contains("stop-hook --harness agy")
+    {
+        return s.fail("agy hook command path", agy_cmd.clone());
+    }
+    s.ok("init --apply --harness agy lays .agents/hooks.json");
+
     let template = s.lint(&[])?;
     if !is(&template, "mode", "template")? || !is(&template, "status", "PASS")? {
         return s.fail("lint template", template);
@@ -406,6 +426,24 @@ fn campaign_steps(s: &mut Smoke) -> Step<()> {
         return s.fail("stop-hook with work left", Value::from(guided));
     }
     s.ok("stop-hook keeps the session going");
+    s.pm(&["monitor", "reset"])?;
+
+    let agy_in = compact(&json!({
+        "conversationId": "smoke-agy",
+        "terminationReason": "NO_TOOL_CALL",
+        "fullyIdle": true,
+    }));
+    let agy_out_raw = s.hook("agy", &agy_in)?;
+    let agy_out = match parse(&agy_out_raw) {
+        Ok(value) => value,
+        Err(_) => return s.fail("stop-hook --harness agy output", Value::from(agy_out_raw)),
+    };
+    if agy_out.get("decision").and_then(Value::as_str) != Some("continue")
+        || !agy_out.get("reason").is_some_and(truthy)
+    {
+        return s.fail("stop-hook --harness agy with work left", agy_out);
+    }
+    s.ok("stop-hook --harness agy returns continue decision");
     s.pm(&["monitor", "reset"])?;
 
     let edits = [
@@ -457,6 +495,13 @@ fn campaign_steps(s: &mut Smoke) -> Step<()> {
     let silent = s.hook("codex", &hook_in)?;
     if !strip(&silent).is_empty() {
         return s.fail("stop-hook without ACTIVE", Value::from(silent));
+    }
+    let agy_noop_raw = s.hook("agy", &agy_in)?;
+    if strip(&agy_noop_raw) != "{}" {
+        return s.fail(
+            "stop-hook --harness agy without ACTIVE",
+            Value::from(agy_noop_raw),
+        );
     }
     s.ok("stop-hook silent without ACTIVE");
 

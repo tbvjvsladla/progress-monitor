@@ -1,7 +1,7 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
@@ -9,7 +9,7 @@
     ".cache",
     "target"
   ],
-  "file_count": 79,
+  "file_count": 82,
   "files": [
     {
       "path": ".gitattributes",
@@ -38,27 +38,27 @@
     },
     {
       "path": "PORTING.md",
-      "bytes": 73926,
+      "bytes": 79157,
       "mode": "0644"
     },
     {
       "path": "README.md",
-      "bytes": 18463,
+      "bytes": 19412,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 12387,
+      "bytes": 14203,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 32239,
+      "bytes": 34661,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/_template/campaign.json",
-      "bytes": 2631,
+      "bytes": 2913,
       "mode": "0644"
     },
     {
@@ -158,27 +158,32 @@
     },
     {
       "path": "references/contract.md",
-      "bytes": 3782,
+      "bytes": 3827,
       "mode": "0644"
     },
     {
       "path": "references/direction.md",
-      "bytes": 5476,
+      "bytes": 5926,
       "mode": "0644"
     },
     {
       "path": "references/gate.md",
-      "bytes": 14575,
+      "bytes": 15100,
       "mode": "0644"
     },
     {
       "path": "references/hooks.md",
-      "bytes": 4411,
+      "bytes": 6231,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 10704,
+      "bytes": 10772,
+      "mode": "0644"
+    },
+    {
+      "path": "references/verify.md",
+      "bytes": 13254,
       "mode": "0644"
     },
     {
@@ -203,12 +208,12 @@
     },
     {
       "path": "src/bin/smoke_install.rs",
-      "bytes": 18293,
+      "bytes": 20115,
       "mode": "0644"
     },
     {
       "path": "src/campaign.rs",
-      "bytes": 30213,
+      "bytes": 31238,
       "mode": "0644"
     },
     {
@@ -218,12 +223,12 @@
     },
     {
       "path": "src/cli.rs",
-      "bytes": 20574,
+      "bytes": 24037,
       "mode": "0644"
     },
     {
       "path": "src/commands.rs",
-      "bytes": 76087,
+      "bytes": 79680,
       "mode": "0644"
     },
     {
@@ -238,12 +243,12 @@
     },
     {
       "path": "src/hook.rs",
-      "bytes": 12254,
+      "bytes": 13673,
       "mode": "0644"
     },
     {
       "path": "src/init.rs",
-      "bytes": 5653,
+      "bytes": 6842,
       "mode": "0644"
     },
     {
@@ -253,37 +258,37 @@
     },
     {
       "path": "src/jsonio.rs",
-      "bytes": 29722,
+      "bytes": 30260,
       "mode": "0644"
     },
     {
       "path": "src/lib.rs",
-      "bytes": 2455,
+      "bytes": 2653,
       "mode": "0644"
     },
     {
       "path": "src/lint/cli.rs",
-      "bytes": 13344,
+      "bytes": 13601,
       "mode": "0644"
     },
     {
       "path": "src/lint/control.rs",
-      "bytes": 32708,
+      "bytes": 34584,
       "mode": "0644"
     },
     {
       "path": "src/lint/declaration.rs",
-      "bytes": 6996,
+      "bytes": 7136,
       "mode": "0644"
     },
     {
       "path": "src/lint/mod.rs",
-      "bytes": 13166,
+      "bytes": 13222,
       "mode": "0644"
     },
     {
       "path": "src/lint/rules.rs",
-      "bytes": 41296,
+      "bytes": 47256,
       "mode": "0644"
     },
     {
@@ -313,7 +318,7 @@
     },
     {
       "path": "src/proc.rs",
-      "bytes": 13927,
+      "bytes": 15926,
       "mode": "0644"
     },
     {
@@ -323,7 +328,7 @@
     },
     {
       "path": "src/sanitize.rs",
-      "bytes": 9586,
+      "bytes": 10577,
       "mode": "0644"
     },
     {
@@ -333,12 +338,17 @@
     },
     {
       "path": "src/status.rs",
-      "bytes": 24877,
+      "bytes": 27260,
       "mode": "0644"
     },
     {
       "path": "src/time.rs",
       "bytes": 19246,
+      "mode": "0644"
+    },
+    {
+      "path": "src/verify.rs",
+      "bytes": 117820,
       "mode": "0644"
     },
     {
@@ -378,7 +388,7 @@
     },
     {
       "path": "tests/package.rs",
-      "bytes": 11479,
+      "bytes": 14241,
       "mode": "0644"
     },
     {
@@ -404,6 +414,11 @@
     {
       "path": "tests/transitions.rs",
       "bytes": 26971,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/verify.rs",
+      "bytes": 28990,
       "mode": "0644"
     }
   ]
