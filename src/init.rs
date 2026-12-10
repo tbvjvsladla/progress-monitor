@@ -10,6 +10,7 @@ use crate::error::{PmError, Res};
 use crate::jsonio::pretty;
 use crate::paths::Paths;
 use crate::py::{obj, Obj};
+use crate::TOOL;
 
 pub const IGNORE_HINT: [&str; 3] = [
     "campaigns/*",
@@ -18,15 +19,46 @@ pub const IGNORE_HINT: [&str; 3] = [
 ];
 
 fn hook_file(harness: &str) -> &'static str {
-    if harness == "claude" {
-        ".claude/settings.local.json"
-    } else {
-        ".codex/hooks.json"
+    match harness {
+        "claude" => ".claude/settings.local.json",
+        "agy" => ".agents/hooks.json",
+        _ => ".codex/hooks.json",
     }
+}
+
+fn relative_from_dir(target: &Path, base: &Path) -> Option<String> {
+    let target_parts: Vec<_> = target.components().collect();
+    let base_parts: Vec<_> = base.components().collect();
+    let common = target_parts
+        .iter()
+        .zip(&base_parts)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..base_parts.len() {
+        out.push("..");
+    }
+    for part in &target_parts[common..] {
+        out.push(part.as_os_str());
+    }
+    Some(crate::jsonio::path_text(&out))
 }
 
 /// The Stop hook entry for one harness, pointing at this executable.
 pub fn hook_snippet(paths: &Paths, harness: &str) -> Value {
+    if harness == "agy" {
+        let rel = if paths.exe.strip_prefix(&paths.repo).is_ok() {
+            relative_from_dir(&paths.exe, &paths.repo.join(".agents"))
+                .unwrap_or_else(|| crate::jsonio::path_text(&paths.exe))
+        } else {
+            crate::jsonio::path_text(&paths.exe)
+        };
+        let command = format!("{rel} stop-hook --harness agy");
+        return serde_json::json!({TOOL: {"Stop": [{"type": "command", "command": command, "timeout": 30}]}});
+    }
     let rel = paths.pm_command();
     let command = if harness == "claude" {
         format!("\"${{CLAUDE_PROJECT_DIR}}/{rel}\" stop-hook --harness claude")
@@ -88,10 +120,10 @@ pub fn cmd_init(base: &Path, paths: &Paths, harness: &str, apply: bool) -> Res<O
             fs::write(&dest, bytes).map_err(|e| PmError::os(&e))?;
         }
     }
-    let harnesses: Vec<&str> = if harness == "both" {
-        vec!["claude", "codex"]
-    } else {
-        vec![harness]
+    let harnesses: Vec<&str> = match harness {
+        "both" => vec!["claude", "codex"],
+        "all" => vec!["claude", "codex", "agy"],
+        _ => vec![harness],
     };
     let mut hooks = Vec::new();
     let mut manual = Vec::new();

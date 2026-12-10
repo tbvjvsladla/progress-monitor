@@ -71,6 +71,15 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
     for c in camp.check_entries() {
         ids.push(need(as_obj(c)?, "id")?.clone());
     }
+    if camp
+        .decl
+        .get("type_enforced")
+        .is_some_and(|v| !v.is_boolean())
+    {
+        return Err(PmError::usage(
+            "campaign.json: type_enforced must be a boolean",
+        ));
+    }
     let phases = camp.phases();
     for cell in camp.cells()? {
         let group = need(&cell, "group")?;
@@ -80,6 +89,18 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
                 py_repr(need(&cell, "cell")?),
                 py_repr(group)
             )));
+        }
+        if let Some(cell_type) = cell.get("type").filter(|v| !v.is_null()) {
+            let valid = cell_type
+                .as_str()
+                .is_some_and(|s| crate::CELL_TYPES.contains(&s));
+            if !valid {
+                return Err(PmError::usage(format!(
+                    "cell {} type must be one of {}",
+                    py_repr(need(&cell, "cell")?),
+                    crate::CELL_TYPES.join(", ")
+                )));
+            }
         }
         let name = py_str(need(&cell, "cell")?);
         for phase in &phases {
@@ -736,7 +757,7 @@ pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
     let group = args.pos(0);
     let force = args.opt("--force");
     let reason = args.opt("--reason");
-    let (names, members) = {
+    let (names, verify_cells, members) = {
         let _guard = camp.lock(None)?;
         let names = camp.group_checks(group)?;
         let mut gate = camp.gate(group)?;
@@ -765,23 +786,35 @@ pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
                 vec![("problems", list_str(&problems))],
             ));
         }
-        if names.is_empty() {
+        let verify_cells: Vec<Obj> = camp
+            .members(group)?
+            .into_iter()
+            .filter(|c| crate::verify::is_verify_plan_cell(camp, c))
+            .collect();
+        if names.is_empty() && verify_cells.is_empty() {
             return Err(PmError::refused("no-checks", vec![]));
         }
         check_force(camp, &names, force, reason)?;
         let members = member_attempts(camp, group)?;
         begin_run(&mut gate)?;
         camp.save_gate(group, &gate)?;
-        (names, members)
+        (names, verify_cells, members)
     };
-    let (results, hitl) = run_checks(
-        camp,
-        &names,
-        "gate",
-        force,
-        reason,
-        vec![("group", v(group))],
-    )?;
+    let (mut results, hitl) = if !names.is_empty() {
+        run_checks(
+            camp,
+            &names,
+            "gate",
+            force,
+            reason,
+            vec![("group", v(group))],
+        )?
+    } else {
+        (Vec::new(), Value::Null)
+    };
+    for vcell in &verify_cells {
+        results.push(crate::verify::run_gate_verify_cell(camp, group, vcell)?);
+    }
     let (state, note, closed) = {
         let _guard = camp.lock(None)?;
         let mut gate = camp.gate(group)?;
@@ -1359,6 +1392,7 @@ fn ensure_group(
     camp: &mut Campaign,
     group: &str,
     checks: Option<Vec<String>>,
+    allow_empty: bool,
 ) -> Res<Option<Vec<String>>> {
     if camp.has_group(group)? {
         return Ok(None);
@@ -1371,6 +1405,7 @@ fn ensure_group(
     }
     let checks = match checks {
         Some(c) if !c.is_empty() => c,
+        _ if allow_empty => Vec::new(),
         _ => {
             return Err(PmError::usage(format!(
                 "group {} is not declared; give its checks",
@@ -1514,7 +1549,58 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
         Some(val) if truthy(val) => Some(list_or_empty(Some(val))?.iter().map(py_str).collect()),
         _ => None,
     };
-    let created = ensure_group(camp, &group, group_checks)?;
+    let cell_type: Option<String> = match spec.get("type") {
+        Some(val) if !val.is_null() => match val.as_str() {
+            Some(s) if crate::CELL_TYPES.contains(&s) => Some(s.to_string()),
+            _ => {
+                return Err(PmError::usage(format!(
+                    "spec.type must be one of {}",
+                    crate::CELL_TYPES.join(", ")
+                )))
+            }
+        },
+        _ => {
+            if camp
+                .decl
+                .get("type_enforced")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Err(PmError::usage(
+                    "cell-type-required: spec.type is required when type_enforced is true",
+                ));
+            }
+            None
+        }
+    };
+    let run_cfg = match spec.get("run") {
+        None | Some(Value::Null) => None,
+        Some(val @ Value::Object(_)) => Some(val.clone()),
+        Some(_) => return Err(PmError::usage("spec.run must be a JSON object")),
+    };
+    let dest_checks = if camp.has_group(&group)? {
+        camp.group_checks(&group)?
+    } else {
+        group_checks.clone().unwrap_or_default()
+    };
+    if let Some(problem) =
+        crate::verify::cell_type_contradiction(cell_type.as_deref(), run_cfg.as_ref(), &dest_checks)
+    {
+        return Err(PmError::refused(
+            "cell-type-contradiction",
+            vec![
+                ("cell", v(&name)),
+                (
+                    "type",
+                    cell_type.as_deref().map_or(Value::Null, Value::from),
+                ),
+                ("reason", v(problem)),
+            ],
+        ));
+    }
+    let allow_empty = cell_type.as_deref() == Some("verify")
+        && matches!(run_cfg.as_ref(), Some(Value::Object(m)) if matches!(m.get("plan"), Some(Value::Object(_))));
+    let created = ensure_group(camp, &group, group_checks, allow_empty)?;
     let (mut review, mut base) = (v("none"), Value::from(0));
     if let Some(parent) = &parent {
         let i = camp.cell_index(parent)?;
@@ -1589,6 +1675,12 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
         ("parent", parent_v.clone()),
         ("state", v("open")),
     ]);
+    if let Some(ctype) = &cell_type {
+        entry.insert("type".into(), v(ctype));
+    }
+    if let Some(rcfg) = run_cfg {
+        entry.insert("run".into(), rcfg);
+    }
     if !requires.is_empty() {
         entry.insert("requires".into(), Value::Array(requires));
     }
@@ -1606,20 +1698,30 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
         ("review", review.clone()),
         ("reason", spec["reason"].clone()),
     ];
+    if let Some(ctype) = &cell_type {
+        fields.push(("type", v(ctype)));
+    }
+    let created_nonempty = created.as_ref().is_some_and(|c| !c.is_empty());
     if let Some(c) = &created {
-        fields.push(("group_checks", list_str(c)));
+        if !c.is_empty() {
+            fields.push(("group_checks", list_str(c)));
+        }
     }
     camp.emit("cell-add", fields)?;
     let reopened = reopen_gate(camp, &group, &format!("member added: {name}"), &["passed"])?;
     reset_final(camp)?;
-    Ok(obj([
+    let mut out = obj([
         ("ok", Value::Bool(true)),
         ("cell", v(&name)),
         ("group", v(&group)),
         ("review", review),
-        ("group_created", Value::Bool(created.is_some())),
+        ("group_created", Value::Bool(created_nonempty)),
         ("gate_reopened", Value::Bool(reopened)),
-    ]))
+    ]);
+    if let Some(ctype) = cell_type {
+        out.insert("type".into(), Value::from(ctype));
+    }
+    Ok(out)
 }
 
 fn set_cell_state(camp: &mut Campaign, name: &str, state: &str) -> Res<usize> {
@@ -1680,7 +1782,7 @@ pub fn cmd_cell_move(camp: &mut Campaign, args: &Args) -> Out {
         .opt("--checks")
         .filter(|c| !c.is_empty())
         .map(|c| c.split(',').map(str::to_string).collect());
-    let created = ensure_group(camp, group, checks)?;
+    let created = ensure_group(camp, group, checks, false)?;
     let i = camp.cell_index(&v(name))?;
     camp.cell_at_mut(i).insert("group".into(), v(group));
     camp.save_decl()?;

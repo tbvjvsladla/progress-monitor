@@ -577,7 +577,7 @@ fn write_pretty(out: &mut String, value: &Value, depth: usize) {
     }
 }
 
-fn write_compact(out: &mut String, value: &Value, sort: bool) {
+fn write_compact_sep(out: &mut String, value: &Value, sort: bool, item_sep: &str, kv_sep: &str) {
     if scalar(out, value) {
         return;
     }
@@ -586,9 +586,9 @@ fn write_compact(out: &mut String, value: &Value, sort: bool) {
             out.push('[');
             for (i, item) in items.iter().enumerate() {
                 if i > 0 {
-                    out.push_str(", ");
+                    out.push_str(item_sep);
                 }
-                write_compact(out, item, sort);
+                write_compact_sep(out, item, sort, item_sep, kv_sep);
             }
             out.push(']');
         }
@@ -600,11 +600,11 @@ fn write_compact(out: &mut String, value: &Value, sort: bool) {
             out.push('{');
             for (i, (key, item)) in entries.into_iter().enumerate() {
                 if i > 0 {
-                    out.push_str(", ");
+                    out.push_str(item_sep);
                 }
                 escape(out, key);
-                out.push_str(": ");
-                write_compact(out, item, sort);
+                out.push_str(kv_sep);
+                write_compact_sep(out, item, sort, item_sep, kv_sep);
             }
             out.push('}');
         }
@@ -622,23 +622,35 @@ pub fn pretty(value: &Value) -> String {
 /// One line with `", "` and `": "`.
 pub fn compact(value: &Value) -> String {
     let mut out = String::new();
-    write_compact(&mut out, value, false);
+    write_compact_sep(&mut out, value, false, ", ", ": ");
     out
 }
 
 /// One line, keys sorted at every level: the hash input.
 pub fn sorted_compact(value: &Value) -> String {
     let mut out = String::new();
-    write_compact(&mut out, value, true);
+    write_compact_sep(&mut out, value, true, ", ", ": ");
     out
+}
+
+/// One line with `","` and `":"`, keys sorted at every level (matches Python `separators=(",", ":")`).
+pub fn sorted_tight(value: &Value) -> String {
+    let mut out = String::new();
+    write_compact_sep(&mut out, value, true, ",", ":");
+    out
+}
+
+/// SHA-256 hex of raw bytes (cache/state keys and external sha256sum manifest verification).
+pub fn digest_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(bytes);
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// SHA-256 hex of the sorted compact text.
 pub fn digest(value: &Value) -> Res<String> {
-    use sha2::{Digest, Sha256};
     let text = encode(&sorted_compact(value))?;
-    let hash = Sha256::digest(text.as_bytes());
-    Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(digest_bytes(text.as_bytes()))
 }
 
 /// Read a JSON file. Missing: `default` when given, else a usage error.

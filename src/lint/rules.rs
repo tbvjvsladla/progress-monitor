@@ -14,7 +14,7 @@ use crate::py::{
     is_int, number_text, py_eq, py_repr, py_str, repr_str, splitlines, truthy, type_name, Num,
 };
 use crate::time::{parse_time_detail, Moment, Parsed};
-use crate::{FINAL, SECTIONS, SUFFIX, TOOL};
+use crate::{CELL_TYPES, FINAL, SECTIONS, SUFFIX, TOOL};
 
 type Obj = Map<String, Value>;
 
@@ -737,6 +737,122 @@ fn passed(gate: &Obj) -> bool {
 }
 
 /// (instance only) closed cells have a passed gate; a passed gate proves every check.
+fn check_cell_types(decl: &Obj, add: &mut Findings) {
+    let rel = "campaign.json";
+    let enforced = decl
+        .get("type_enforced")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let group_checks: HashMap<&str, &[Value]> = entries(decl, "groups")
+        .map(|e| (field(e, "group"), list_field(e, "checks")))
+        .collect();
+    for entry in entries(decl, "cells") {
+        let name = field(entry, "cell");
+        let ctype = entry.get("type");
+        let is_missing = match ctype {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => crate::py::strip(s).is_empty(),
+            _ => false,
+        };
+        if is_missing {
+            if enforced {
+                add.add(
+                    "cell-type-invalid",
+                    rel,
+                    format!(
+                        "cell {} lacks type while type_enforced is true",
+                        repr_str(name)
+                    ),
+                );
+            }
+            continue;
+        }
+        let Some(Value::String(type_str)) = ctype else {
+            add.add(
+                "cell-type-invalid",
+                rel,
+                format!(
+                    "cell {} has invalid type {}",
+                    repr_str(name),
+                    repr_opt(ctype)
+                ),
+            );
+            continue;
+        };
+        if !CELL_TYPES.contains(&type_str.as_str()) {
+            add.add(
+                "cell-type-invalid",
+                rel,
+                format!(
+                    "cell {} has invalid type {}",
+                    repr_str(name),
+                    repr_str(type_str)
+                ),
+            );
+            continue;
+        }
+        let run_cfg = entry.get("run");
+        let has_run = matches!(run_cfg, Some(Value::Object(m)) if !m.is_empty());
+        let has_plan = matches!(run_cfg, Some(Value::Object(m)) if m.get("plan").is_some_and(|v| !v.is_null()));
+        let checks = group_checks
+            .get(field(entry, "group"))
+            .copied()
+            .unwrap_or_default();
+        if type_str == "verify" && !has_run && checks.is_empty() {
+            add.add(
+                "cell-type-contradiction",
+                rel,
+                format!(
+                    "verify cell {} has neither run nor group checks",
+                    repr_str(name)
+                ),
+            );
+        } else if type_str == "measure" && run_cfg.is_some_and(|v| !v.is_null()) {
+            let kind_ok = matches!(run_cfg, Some(Value::Object(m)) if m.get("kind").and_then(Value::as_str) == Some("measure"));
+            if !kind_ok || has_plan {
+                add.add(
+                    "cell-type-contradiction",
+                    rel,
+                    format!(
+                        "measure cell {} run must have kind 'measure' and no run.plan",
+                        repr_str(name)
+                    ),
+                );
+            }
+        } else if type_str == "diagnose" && has_plan {
+            add.add(
+                "cell-type-contradiction",
+                rel,
+                format!("diagnose cell {} cannot declare run.plan", repr_str(name)),
+            );
+        }
+    }
+}
+
+fn verify_plan_cells_for_group(decl: &Obj, group: &str) -> Vec<String> {
+    let enforced = decl
+        .get("type_enforced")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut found = Vec::new();
+    for entry in entries(decl, "cells") {
+        if field(entry, "group") != group {
+            continue;
+        }
+        if entry.get("state").and_then(Value::as_str) == Some("cancelled") {
+            continue;
+        }
+        let has_plan = matches!(entry.get("run"), Some(Value::Object(m)) if matches!(m.get("plan"), Some(Value::Object(_))));
+        let ctype = entry.get("type");
+        let eligible = ctype.and_then(Value::as_str) == Some("verify")
+            || (!enforced && matches!(ctype, None | Some(Value::Null)));
+        if has_plan && eligible {
+            found.push(field(entry, "cell").to_string());
+        }
+    }
+    found
+}
+
 fn check_gates(target: &Path, decl: &Obj, add: &mut Findings) -> LintResult<()> {
     for entry in entries(decl, "cells") {
         if entry.get("state").and_then(Value::as_str) != Some("closed") {
@@ -797,6 +913,13 @@ fn check_gates(target: &Path, decl: &Obj, add: &mut Findings) -> LintResult<()> 
                 _ => None,
             })
             .collect();
+        if results.is_empty() {
+            add.add(
+                "gate-not-proven",
+                rel.clone(),
+                "passed gate has no check or verify results",
+            );
+        }
         for item in &results {
             let outcome = item.get("outcome");
             let check = repr_opt(item.get("check"));
@@ -831,6 +954,30 @@ fn check_gates(target: &Path, decl: &Obj, add: &mut Findings) -> LintResult<()> 
                         repr_opt(pointer)
                     ),
                 );
+                continue;
+            }
+            let check_id = item
+                .get("check")
+                .filter(|v| !v.is_null())
+                .map(py_str)
+                .unwrap_or_default();
+            if check_id.starts_with("verify:") {
+                let rec = load_json(&join(target, text_of(pointer).unwrap_or("")))?;
+                let ok = rec.as_object().is_some_and(|m| {
+                    m.get("kind").and_then(Value::as_str) == Some("verify-items")
+                        && m.get("result").and_then(Value::as_str) == Some("PASS")
+                });
+                if !ok {
+                    add.add(
+                        "gate-not-proven",
+                        rel.clone(),
+                        format!(
+                            "verify check {} receipt is not a passing verify-items receipt: {}",
+                            repr_str(&check_id),
+                            repr_opt(pointer)
+                        ),
+                    );
+                }
             }
         }
         let recorded = set_of(
@@ -845,6 +992,21 @@ fn check_gates(target: &Path, decl: &Obj, add: &mut Findings) -> LintResult<()> 
                     rel.clone(),
                     format!("check {} has no result in a passed gate", py_repr(name)),
                 );
+            }
+        }
+        if group != FINAL {
+            for cname in verify_plan_cells_for_group(decl, group) {
+                let vname = Value::from(format!("verify:{cname}"));
+                if !recorded.contains(&vname)? {
+                    add.add(
+                        "gate-not-proven",
+                        rel.clone(),
+                        format!(
+                            "verify cell {} has no result in a passed gate",
+                            repr_str(&cname)
+                        ),
+                    );
+                }
             }
         }
     }
@@ -922,6 +1084,7 @@ pub fn check(target: &Path, root: &Path, template: bool) -> LintResult<Vec<super
         let events = read_events(&target.join("journey.jsonl"))?;
         check_refs(&decl, &mut add)?;
         check_duplicates(&decl, &mut add);
+        check_cell_types(&decl, &mut add);
         check_structure(&decl, &events, &mut add)?;
         check_auto_cap(&decl, &events, &mut add)?;
         check_gates(target, &decl, &mut add)?;

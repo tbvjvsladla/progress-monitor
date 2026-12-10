@@ -131,6 +131,7 @@ pub struct Campaign {
     pub paths: Paths,
     probe_cache: HashMap<String, Obj>,
     ids_cache: HashMap<(String, String), Option<String>>,
+    obj_cache: HashMap<(String, String, String), Option<String>>,
     events_cache: Option<Vec<Obj>>,
 }
 
@@ -179,6 +180,7 @@ impl Campaign {
             paths: paths.clone(),
             probe_cache: HashMap::new(),
             ids_cache: HashMap::new(),
+            obj_cache: HashMap::new(),
             events_cache: None,
         };
         camp.reload()?;
@@ -230,6 +232,7 @@ impl Campaign {
         self.decl = decl;
         self.events_cache = None;
         self.ids_cache.clear();
+        self.obj_cache.clear();
         Ok(())
     }
 
@@ -682,6 +685,29 @@ impl Campaign {
             None => true,
             Some(cut) => ended.is_some_and(|e| e >= cut),
         })
+    }
+
+    /// Cached Git object ID for `commit:./<rel_path>` (or `commit:./` when `.`).
+    pub fn git_object_id(
+        &mut self,
+        root: &Path,
+        commit: &str,
+        rel_path: &str,
+    ) -> Res<Option<String>> {
+        let norm = crate::verify::normalize_rel_path(rel_path);
+        let rel = if norm.is_empty() { "." } else { norm.as_str() };
+        let key = (
+            root.display().to_string(),
+            commit.to_string(),
+            rel.to_string(),
+        );
+        if !self.obj_cache.contains_key(&key) {
+            let spec = format!("{commit}:./{}", if rel == "." { "" } else { rel });
+            let (code, out) = git(root, &["rev-parse", "--verify", "--quiet", &spec])?;
+            let id = (code == 0 && !out.is_empty()).then_some(out);
+            self.obj_cache.insert(key.clone(), id);
+        }
+        Ok(self.obj_cache[&key].clone())
     }
 
     // -- fingerprints

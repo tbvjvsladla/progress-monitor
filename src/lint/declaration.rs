@@ -74,6 +74,9 @@ pub fn read_declaration(target: &Path) -> LintResult<Value> {
     if map.get("budgets").is_some_and(|b| !b.is_object()) {
         return Err(unreadable("budgets must be an object"));
     }
+    if map.get("type_enforced").is_some_and(|v| !v.is_boolean()) {
+        return Err(unreadable("type_enforced must be a boolean"));
+    }
     let target_ok = map
         .get("target")
         .and_then(Value::as_object)

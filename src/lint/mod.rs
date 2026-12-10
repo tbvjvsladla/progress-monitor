@@ -32,7 +32,7 @@ pub const ORIGINS: [&str; 2] = ["plan", "auto"];
 pub const POINTER_KEYS: [&str; 4] = ["kind", "path", "cell", "note"];
 pub const DECLARATION_TEXT: [&str; 5] = ["id", "goal", "plan_ref", "checklist_ref", "declared"];
 pub const DEFAULT_AUTO_CELLS: i64 = 5;
-pub const RULES: [&str; 18] = [
+pub const RULES: [&str; 20] = [
     "proof-blank",
     "source-missing",
     "state-invalid",
@@ -51,6 +51,8 @@ pub const RULES: [&str; 18] = [
     "check-duplicate",
     "ref-invalid",
     "gate-not-proven",
+    "cell-type-invalid",
+    "cell-type-contradiction",
 ];
 
 /// Why a check could not finish.

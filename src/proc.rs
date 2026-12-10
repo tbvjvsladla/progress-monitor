@@ -145,9 +145,14 @@ pub fn capture_input(command: Command, input: Option<&str>, timeout: Duration) -
 /// the child's exit and the end of both pipes (a background grandchild holding a
 /// pipe open runs into it). On timeout the child is killed and reaped; the
 /// grandchildren are left alone, as the baseline left them.
-pub fn capture_bytes(
+pub fn capture_bytes(command: Command, input: Option<&str>, timeout: Duration) -> CapturedBytes {
+    capture_bytes_input(command, input.map(str::as_bytes), timeout)
+}
+
+/// Like [`capture_bytes`], accepting arbitrary raw bytes on stdin.
+pub fn capture_bytes_input(
     mut command: Command,
-    input: Option<&str>,
+    input: Option<&[u8]>,
     timeout: Duration,
 ) -> CapturedBytes {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -160,8 +165,8 @@ pub fn capture_bytes(
         Err(err) => return CapturedBytes::Failed(err),
     };
     let feeder = match (child.stdin.take(), input) {
-        (Some(mut stdin), Some(text)) => {
-            let bytes = text.as_bytes().to_vec();
+        (Some(mut stdin), Some(raw)) => {
+            let bytes = raw.to_vec();
             Some(thread::spawn(move || {
                 let _ = stdin.write_all(&bytes);
             }))
@@ -255,15 +260,15 @@ pub fn exit_code(status: ExitStatus) -> i64 {
     }
 }
 
-/// `git -C <root> <args>`: (exit code, stripped stdout); a failure to run or a
+/// `git -C <root> <args>`: (exit code, unstripped stdout); a failure to run or a
 /// timeout is (1, the exception text). Output that is not UTF-8 is an error.
-pub fn git(root: &Path, args: &[&str]) -> Res<(i64, String)> {
+pub fn git_raw(root: &Path, args: &[&str]) -> Res<(i64, String)> {
     let mut command = Command::new("git");
     command
         .arg("-C")
         .arg(root)
         .args(args.iter().map(|a| crate::jsonio::os_text(a)));
-    match capture_bytes(command, None, Duration::from_secs(120)) {
+    match capture_bytes_input(command, None, Duration::from_secs(120)) {
         CapturedBytes::Done {
             status,
             stdout,
@@ -271,7 +276,7 @@ pub fn git(root: &Path, args: &[&str]) -> Res<(i64, String)> {
         } => {
             let out = decode_strict(&stdout)?;
             decode_strict(&stderr)?;
-            Ok((exit_code(status), strip(&out).to_string()))
+            Ok((exit_code(status), out))
         }
         CapturedBytes::Timeout => {
             let root = root.display().to_string();
@@ -289,6 +294,37 @@ pub fn git(root: &Path, args: &[&str]) -> Res<(i64, String)> {
             ))
         }
         CapturedBytes::Failed(err) => Ok((1, spawn_error_text(&err, "git"))),
+    }
+}
+
+/// `git -C <root> <args>`: (exit code, stripped stdout); a failure to run or a
+/// timeout is (1, the exception text). Output that is not UTF-8 is an error.
+pub fn git(root: &Path, args: &[&str]) -> Res<(i64, String)> {
+    let (code, out) = git_raw(root, args)?;
+    Ok((code, strip(&out).to_string()))
+}
+
+/// Compute a Git blob object ID from bytes via `git hash-object --stdin`.
+pub fn git_blob_id(data: &[u8]) -> Res<String> {
+    let mut command = Command::new("git");
+    command.args(["hash-object", "--stdin"]);
+    match capture_bytes_input(command, Some(data), Duration::from_secs(60)) {
+        CapturedBytes::Done {
+            status,
+            stdout,
+            stderr,
+        } => {
+            if !status.success() {
+                let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
+                return Err(PmError::usage(format!(
+                    "git hash-object failed: {err_text}"
+                )));
+            }
+            let out = String::from_utf8_lossy(&stdout).trim().to_string();
+            Ok(out)
+        }
+        CapturedBytes::Timeout => Err(PmError::usage("git hash-object timed out")),
+        CapturedBytes::Failed(err) => Err(PmError::usage(format!("git hash-object failed: {err}"))),
     }
 }
 
@@ -331,7 +367,12 @@ pub struct Executed {
     pub seconds: f64,
 }
 
-fn spawn_in_session(cmd: &str, cwd: &Path, log: &File) -> std::io::Result<Child> {
+fn spawn_in_session(
+    cmd: &str,
+    cwd: &Path,
+    log: &File,
+    extra_env: Option<&[(&str, &str)]>,
+) -> std::io::Result<Child> {
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
@@ -340,6 +381,11 @@ fn spawn_in_session(cmd: &str, cwd: &Path, log: &File) -> std::io::Result<Child>
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log.try_clone()?));
+    if let Some(vars) = extra_env {
+        for (k, v) in vars {
+            command.env(k, v);
+        }
+    }
     // SAFETY: runs in the forked child before exec; setsid is async-signal-safe and touches no
     // memory of the parent.
     unsafe {
@@ -361,6 +407,17 @@ pub fn execute(
     timeout: &serde_json::Value,
     log_path: &Path,
 ) -> crate::error::Res<Executed> {
+    execute_with_env(cmd, cwd, timeout, log_path, None)
+}
+
+/// Like [`execute`], merging `extra_env` into the child process environment when given.
+pub fn execute_with_env(
+    cmd: &str,
+    cwd: &Path,
+    timeout: &serde_json::Value,
+    log_path: &Path,
+    extra_env: Option<&[(&str, &str)]>,
+) -> crate::error::Res<Executed> {
     use crate::error::PmError;
     let os = |e: std::io::Error| PmError::os(&e);
     if let Some(parent) = log_path.parent() {
@@ -370,7 +427,7 @@ pub fn execute(
     let mut code = None;
     let mut error = None;
     let log = File::create(log_path).map_err(os)?;
-    match spawn_in_session(cmd, cwd, &log) {
+    match spawn_in_session(cmd, cwd, &log, extra_env) {
         Ok(mut child) => {
             let deadline = deadline_after(crate::py::seconds_of(timeout)?);
             match wait_until(&mut child, deadline).map_err(os)? {

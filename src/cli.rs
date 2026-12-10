@@ -20,6 +20,7 @@ type Handler = fn(&mut Campaign, &Args) -> c::Out;
 #[derive(Clone, Copy)]
 enum Kind {
     Value,
+    Multi,
     Flag,
 }
 
@@ -30,6 +31,7 @@ struct Opt {
     required: bool,
     choices: Option<&'static [&'static str]>,
     float: bool,
+    int: bool,
 }
 
 const fn value(name: &'static str) -> Opt {
@@ -39,6 +41,18 @@ const fn value(name: &'static str) -> Opt {
         required: false,
         choices: None,
         float: false,
+        int: false,
+    }
+}
+
+const fn multi(name: &'static str) -> Opt {
+    Opt {
+        name,
+        kind: Kind::Multi,
+        required: false,
+        choices: None,
+        float: false,
+        int: false,
     }
 }
 
@@ -49,6 +63,7 @@ const fn required(name: &'static str) -> Opt {
         required: true,
         choices: None,
         float: false,
+        int: false,
     }
 }
 
@@ -59,6 +74,7 @@ const fn flag(name: &'static str) -> Opt {
         required: false,
         choices: None,
         float: false,
+        int: false,
     }
 }
 
@@ -69,6 +85,7 @@ const fn choice(name: &'static str, choices: &'static [&'static str], required: 
         required,
         choices: Some(choices),
         float: false,
+        int: false,
     }
 }
 
@@ -79,6 +96,18 @@ const fn float(name: &'static str) -> Opt {
         required: false,
         choices: None,
         float: true,
+        int: false,
+    }
+}
+
+const fn int_opt(name: &'static str) -> Opt {
+    Opt {
+        name,
+        kind: Kind::Value,
+        required: false,
+        choices: None,
+        float: false,
+        int: true,
     }
 }
 
@@ -114,8 +143,8 @@ const fn leaf(
 }
 
 const BRIEFING: &[&str] = &["true", "false"];
-const HOOK_HARNESS: &[&str] = &["claude", "codex"];
-const INIT_HARNESS: &[&str] = &["claude", "codex", "both"];
+const HOOK_HARNESS: &[&str] = &["claude", "codex", "agy"];
+const INIT_HARNESS: &[&str] = &["claude", "codex", "agy", "both", "all"];
 
 static LEAVES: &[Leaf] = &[
     leaf(
@@ -261,6 +290,69 @@ static LEAVES: &[Leaf] = &[
         c::cmd_hitl_answer,
     ),
     leaf(&["monitor", "reset"], &[], &[], c::cmd_monitor_reset),
+    leaf(
+        &["type", "set"],
+        &["cell", "type"],
+        &[required("--reason")],
+        crate::verify::cmd_type_set,
+    ),
+    leaf(
+        &["type", "backfill"],
+        &[],
+        &[flag("--apply")],
+        crate::verify::cmd_type_backfill,
+    ),
+    leaf(
+        &["verify", "plan"],
+        &["cell"],
+        &[
+            flag("--full"),
+            value("--reason"),
+            value("--overlay-ref"),
+            value("--source-commit"),
+            value("--harness-commit"),
+        ],
+        crate::verify::cmd_verify_plan,
+    ),
+    leaf(
+        &["verify", "close"],
+        &["cell"],
+        &[
+            value("--out"),
+            required("--ref"),
+            int_opt("--plan"),
+            value("--manifest"),
+            value("--manifest-root"),
+            value("--stats"),
+            flag("--allow-extra"),
+        ],
+        crate::verify::cmd_verify_close,
+    ),
+    leaf(
+        &["index", "rebuild"],
+        &[],
+        &[],
+        crate::verify::cmd_index_rebuild,
+    ),
+    leaf(
+        &["history"],
+        &[],
+        &[required("--item"), multi("--axis"), value("--cell")],
+        crate::verify::cmd_history,
+    ),
+    leaf(
+        &["receipts", "import"],
+        &["cell"],
+        &[
+            required("--out"),
+            required("--ref"),
+            value("--source-commit"),
+            value("--harness-commit"),
+            value("--manifest"),
+            value("--manifest-root"),
+        ],
+        crate::verify::cmd_receipts_import,
+    ),
     Leaf {
         path: &["stop-hook"],
         positionals: &[],
@@ -281,7 +373,7 @@ const USAGE: &str = "\
 progress-monitor executor for a two-layer campaign.
 
 Usage: pm [--campaigns <dir>] [--executor <who>] <command> ...
-       pm init [--harness claude|codex|both] [--apply]   lay campaigns/ and the Stop hook
+       pm init [--harness claude|codex|agy|both|all] [--apply]   lay campaigns/ and the Stop hook
 
 Commands:
   open [--briefing-on-phase true|false] [--briefing-every-hours H]
@@ -299,8 +391,13 @@ Commands:
   hitl open --kind <k> --question <q> (--cell <c> | --group <g> | --final)
   hitl answer <id> --ref <r> [--allow]
   monitor reset
-  stop-hook --harness claude|codex
-  init [--harness claude|codex|both] [--apply]
+  type set <cell> <type> --reason <why> | type backfill [--apply]
+  verify plan <cell> [--full --reason <why>] [--overlay-ref <p>] [--source-commit <r>] [--harness-commit <r>]
+  verify close <cell> [--out <dir>] --ref <r> [--plan <n>] [--manifest <m> [--manifest-root <d>]] [--stats <j>] [--allow-extra]
+  index rebuild | history --item <id> [--axis k=v]... [--cell <c>]
+  receipts import <cell> --out <dir> --ref <r> [--source-commit <r>] [--harness-commit <r>] [--manifest <m> [--manifest-root <d>]]
+  stop-hook --harness claude|codex|agy
+  init [--harness claude|codex|agy|both|all] [--apply]
 
 Exit codes: 0 ok, 1 a check failed or the request was refused, 2 usage or
 unreadable input. `stop-hook` always exits 0.
@@ -311,6 +408,7 @@ unreadable input. `stop-hook` always exits 0.
 pub struct Args {
     positionals: Vec<String>,
     options: HashMap<String, String>,
+    multi_options: HashMap<String, Vec<String>>,
     flags: HashSet<String>,
 }
 
@@ -321,6 +419,10 @@ impl Args {
 
     pub fn opt(&self, name: &str) -> Option<&str> {
         self.options.get(name).map(String::as_str)
+    }
+
+    pub fn opts(&self, name: &str) -> &[String] {
+        self.multi_options.get(name).map_or(&[], Vec::as_slice)
     }
 
     pub fn flag(&self, name: &str) -> bool {
@@ -503,7 +605,19 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
                         "argument {name}: invalid float value: {value}"
                     )));
                 }
+                if opt.int && value.trim().parse::<i64>().is_err() {
+                    return Err(ParseEnd::Error(format!(
+                        "argument {name}: invalid int value: {value}"
+                    )));
+                }
                 args.options.insert(name.to_string(), value);
+            }
+            Kind::Multi => {
+                let value = take_value(rest, &mut j, name, inline, &known)?;
+                args.multi_options
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(value);
             }
         }
         j += 1;
@@ -623,6 +737,7 @@ pub fn main(argv: &[String]) -> i32 {
         Ok(p) => p,
         Err(text) => {
             if is_hook {
+                crate::hook::emit_hook_noop(parsed.args.opt("--harness").unwrap_or("claude"));
                 return 0;
             }
             return print_json(&failure(format!("RuntimeError: {text}")), 2);
@@ -642,6 +757,7 @@ pub fn main(argv: &[String]) -> i32 {
         Ok(b) => b,
         Err(text) => {
             if is_hook {
+                crate::hook::emit_hook_noop(parsed.args.opt("--harness").unwrap_or("claude"));
                 return 0;
             }
             return print_json(&failure(format!("campaigns directory: {text}")), 2);

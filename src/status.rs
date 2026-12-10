@@ -46,6 +46,61 @@ pub fn stale_checks(camp: &mut Campaign, gate: &Obj) -> Res<Vec<String>> {
         let receipt = read_json(&path, None)?;
         let receipt = as_obj(&receipt)?.clone();
         let name = py_str(need(item, "check")?);
+        if name.starts_with("verify:") && eq_str(receipt.get("kind"), "verify-items") {
+            let cell_name = &name["verify:".len()..];
+            let plan_cfg = camp
+                .decl
+                .get("cells")
+                .and_then(Value::as_array)
+                .and_then(|cells| {
+                    cells.iter().find_map(|c| {
+                        let m = c.as_object()?;
+                        if eq_str(m.get("cell"), cell_name) {
+                            m.get("run")
+                                .and_then(Value::as_object)
+                                .and_then(|r| r.get("plan"))
+                                .and_then(Value::as_object)
+                                .cloned()
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some(plan_cfg) = plan_cfg {
+                let src_rev = plan_cfg
+                    .get("source_commit")
+                    .filter(|v| opt_truthy(Some(v)))
+                    .map(py_str)
+                    .unwrap_or_else(|| "HEAD".to_string());
+                let (s_code, src_commit) = git(
+                    &camp.root,
+                    &["rev-parse", "--verify", &format!("{src_rev}^{{commit}}")],
+                )?;
+                let hrn_rev = plan_cfg
+                    .get("harness_commit")
+                    .filter(|v| opt_truthy(Some(v)))
+                    .map(py_str)
+                    .unwrap_or_else(|| {
+                        if s_code == 0 {
+                            src_commit.clone()
+                        } else {
+                            "HEAD".to_string()
+                        }
+                    });
+                let (h_code, hrn_commit) = git(
+                    &camp.root,
+                    &["rev-parse", "--verify", &format!("{hrn_rev}^{{commit}}")],
+                )?;
+                if s_code == 0
+                    && h_code == 0
+                    && (!eq_str(receipt.get("source_commit"), &src_commit)
+                        || !eq_str(receipt.get("harness_commit"), &hrn_commit))
+                {
+                    stale.push(name);
+                }
+            }
+            continue;
+        }
         let Some(check) = ignore_usage(camp.check(&name))? else {
             continue;
         };
@@ -440,6 +495,9 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
             ("origin", cell["origin"].clone()),
             ("phases", Value::Object(table)),
         ]);
+        if opt_truthy(cell.get("type")) {
+            entry.insert("type".into(), cell["type"].clone());
+        }
         if opt_truthy(cell.get("requires")) {
             entry.insert("requires".into(), cell["requires"].clone());
             let missing = misplaced(&decl, &cell)?;

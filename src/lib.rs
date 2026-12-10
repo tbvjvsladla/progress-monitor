@@ -33,6 +33,7 @@ pub mod sanitize;
 pub mod sort;
 pub mod status;
 pub mod time;
+pub mod verify;
 
 pub const TOOL: &str = "progress-monitor";
 pub const SCHEMA: i64 = 2;
@@ -47,9 +48,10 @@ pub const SECTIONS: [&str; 6] = [
     "남은 계획",
 ];
 pub const REVIEW: [&str; 4] = ["none", "user-request", "high-impact", "judgment"];
+pub const CELL_TYPES: [&str; 4] = ["build", "verify", "diagnose", "measure"];
 
 /// Events only the executor may write; `event` refuses them.
-pub const RESERVED_EVENTS: [&str; 26] = [
+pub const RESERVED_EVENTS: [&str; 31] = [
     "campaign-open",
     "phase-start",
     "phase-retry",
@@ -76,6 +78,11 @@ pub const RESERVED_EVENTS: [&str; 26] = [
     "brief",
     "campaign-pause",
     "campaign-resume",
+    "cell-type-set",
+    "type-backfill",
+    "verify-plan",
+    "verify-close",
+    "receipts-import",
 ];
 
 pub const GROUP_CANCELLED: &str = "취소";

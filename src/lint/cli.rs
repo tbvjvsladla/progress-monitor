@@ -58,6 +58,9 @@ Rules (name, what fails):
                            reference names something the declaration lacks
   gate-not-proven          (instance only) a gate is passed but a check result is
                            not PASS/reused/covered or its receipt file is missing
+  cell-type-invalid        (instance only) cell.type is outside build/verify/diagnose/measure,
+                           or type_enforced is true and cell.type is missing
+  cell-type-contradiction  (instance only) cell.type contradicts run or group checks
 
 The declaration must be schema_version 2; anything else is unreadable (exit 2).
 

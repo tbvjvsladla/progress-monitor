@@ -230,17 +230,18 @@ pub fn build_valid_instance(template_dir: &Path, root: &Path) -> LintResult<Path
             ]),
         )?;
         set(decl, "final", json!({"checks": ["unit", "style"]}))?;
+        set(decl, "type_enforced", json!(true))?;
         set(
             decl,
             "cells",
             json!([
-                {"cell": "alpha", "goal": "first unit", "group": "g-one", "needs": [], "review": "none",
+                {"cell": "alpha", "goal": "first unit", "group": "g-one", "type": "build", "needs": [], "review": "none",
                  "origin": "plan", "parent": null, "state": "closed"},
-                {"cell": "beta", "goal": "second unit", "group": "g-two", "needs": ["alpha"], "review": "judgment",
+                {"cell": "beta", "goal": "second unit", "group": "g-two", "type": "build", "needs": ["alpha"], "review": "judgment",
                  "origin": "plan", "parent": null, "state": "open"},
-                {"cell": "gamma", "goal": "found on the way", "group": "g-three", "needs": [], "review": "none",
+                {"cell": "gamma", "goal": "found on the way", "group": "g-three", "type": "build", "needs": [], "review": "none",
                  "origin": "auto", "parent": null, "state": "open"},
-                {"cell": "delta", "goal": "split from beta, dropped", "group": "g-two", "needs": [],
+                {"cell": "delta", "goal": "split from beta, dropped", "group": "g-two", "type": "build", "needs": [],
                  "review": "judgment", "origin": "auto", "parent": "beta", "state": "cancelled"}
             ]),
         )
@@ -580,7 +581,7 @@ pub fn control_cases(phases: &[String]) -> Vec<Case> {
             )?;
             edit_json(&inst.join("campaign.json"), |d| {
                 cells_mut(d)?.as_array_mut()?.push(json!(
-                    {"cell": "epsilon", "goal": "slipped in", "group": "g-three", "needs": [], "review": "none",
+                    {"cell": "epsilon", "goal": "slipped in", "group": "g-three", "type": "build", "needs": [], "review": "none",
                      "origin": "auto", "parent": null, "state": "open"}));
                 Some(())
             })
@@ -703,6 +704,56 @@ pub fn control_cases(phases: &[String]) -> Vec<Case> {
         case("gate-receipt-absent", "gate-not-proven", |inst| {
             remove_file(&inst.join("receipts").join("unit").join("1.json"))
         }),
+        case(
+            "cell-type-missing",
+            "cell-type-invalid",
+            file_edit(DECLARATION, |d| {
+                entry_mut(cells_mut(d)?, "cell", "beta")?.shift_remove("type");
+                Some(())
+            }),
+        ),
+        case(
+            "cell-type-invalid",
+            "cell-type-invalid",
+            file_edit(DECLARATION, |d| {
+                set(
+                    entry_mut(cells_mut(d)?, "cell", "beta")?,
+                    "type",
+                    json!("invalid"),
+                )
+            }),
+        ),
+        case(
+            "cell-type-contradiction-verify",
+            "cell-type-contradiction",
+            file_edit(DECLARATION, |d| {
+                set(
+                    entry_mut(cells_mut(d)?, "cell", "gamma")?,
+                    "type",
+                    json!("verify"),
+                )?;
+                let group = d.get_mut("groups")?.get_mut(2)?.as_object_mut()?;
+                set(group, "checks", json!([]))
+            }),
+        ),
+        case(
+            "cell-type-contradiction-measure",
+            "cell-type-contradiction",
+            file_edit(DECLARATION, |d| {
+                let cell = entry_mut(cells_mut(d)?, "cell", "beta")?;
+                set(cell, "type", json!("measure"))?;
+                set(cell, "run", json!({"kind": "functional"}))
+            }),
+        ),
+        case(
+            "cell-type-contradiction-diagnose",
+            "cell-type-contradiction",
+            file_edit(DECLARATION, |d| {
+                let cell = entry_mut(cells_mut(d)?, "cell", "beta")?;
+                set(cell, "type", json!("diagnose"))?;
+                set(cell, "run", json!({"plan": {"catalog": "cat.json"}}))
+            }),
+        ),
     ]
 }
 
@@ -902,6 +953,5 @@ pub fn negative_control(template_dir: &Path) -> LintResult<(Report, Vec<String>)
         "proof-blank",
         check(&broken, &broken_root, true)?,
     );
-    drop(judge);
     Ok((report, problems))
 }

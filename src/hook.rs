@@ -134,10 +134,27 @@ fn inc(map: &mut Obj, key: &str) -> Res<()> {
 }
 
 /// Keep the agent going (guide or block), or let it stop (None).
-pub fn hook_decision(camp: &mut Campaign, payload: &Obj) -> Res<Option<Decision>> {
-    let session = match payload.get("session_id") {
-        Some(s) if crate::py::truthy(s) => py_str(s),
-        _ => "unknown".to_string(),
+pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<Option<Decision>> {
+    if harness == "agy" {
+        let term = payload
+            .get("terminationReason")
+            .filter(|v| crate::py::truthy(v))
+            .map(|v| strip(&py_str(v)).to_string())
+            .unwrap_or_default();
+        if !term.is_empty() && term != "NO_TOOL_CALL" {
+            return Ok(None);
+        }
+    }
+    let session = match payload
+        .get("session_id")
+        .filter(|v| crate::py::truthy(v))
+        .or_else(|| {
+            payload
+                .get("conversationId")
+                .filter(|v| crate::py::truthy(v))
+        }) {
+        Some(s) => py_str(s),
+        None => "unknown".to_string(),
     };
     let mut monitor = camp.monitor()?;
     let current = monitor["session"].clone();
@@ -170,7 +187,9 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj) -> Res<Option<Decision>
             break;
         }
     }
-    if opt_truthy(payload.get("background_tasks")) && overdue.is_none() {
+    let has_bg = opt_truthy(payload.get("background_tasks"))
+        || (harness == "agy" && payload.get("fullyIdle") == Some(&Value::Bool(false)));
+    if has_bg && overdue.is_none() {
         return Ok(None); // rule 4
     }
     let digest = state_digest(camp)?;
@@ -294,12 +313,16 @@ fn run_hook(
     };
     let decision = {
         let _guard = camp.lock(Some(5.0)).map_err(|e| describe(&e))?;
-        hook_decision(&mut camp, &payload).map_err(|e| describe(&e))?
+        hook_decision(&mut camp, &payload, harness).map_err(|e| describe(&e))?
     };
     let Some(decision) = decision else {
         return Ok(None);
     };
     let out = match (harness, decision) {
+        ("agy", Decision::Guide(text)) | ("agy", Decision::Block(text)) => Value::Object(obj([
+            ("decision", Value::from("continue")),
+            ("reason", Value::from(text)),
+        ])),
         ("claude", Decision::Guide(text)) => Value::Object(obj([(
             "hookSpecificOutput",
             Value::Object(obj([
@@ -315,11 +338,27 @@ fn run_hook(
     Ok(Some(compact(&out)))
 }
 
+/// Emit an empty JSON object for harnesses whose Stop hook expects valid JSON on stdout.
+pub fn emit_hook_noop(harness: &str) {
+    if harness == "agy" {
+        let mut stdout = std::io::stdout().lock();
+        if let Err(err) = stdout.write_all(b"{}\n").and_then(|()| stdout.flush()) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "[{TOOL}] stop-hook noop write error: {err}"
+            );
+        }
+    }
+}
+
 /// Never fails: a non-zero exit would be read by the harness as a block.
 pub fn stop_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
     let result = std::panic::catch_unwind(|| run_hook(base, harness, executor, paths));
     let message = match result {
-        Ok(Ok(None)) => return,
+        Ok(Ok(None)) => {
+            emit_hook_noop(harness);
+            return;
+        }
         Ok(Ok(Some(line))) => {
             let line = match crate::jsonio::encode(&line) {
                 Ok(line) => line,
@@ -329,6 +368,7 @@ pub fn stop_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
                         "[{TOOL}] stop-hook error, not blocking: {}",
                         describe(&e)
                     );
+                    emit_hook_noop(harness);
                     return;
                 }
             };
@@ -345,4 +385,5 @@ pub fn stop_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
         std::io::stderr(),
         "[{TOOL}] stop-hook error, not blocking: {message}"
     );
+    emit_hook_noop(harness);
 }
