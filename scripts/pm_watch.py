@@ -459,7 +459,8 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
 
     One whose record has not grown for `stall_s` no longer counts, unless a tool call of it has no result yet
     (`blocked`); none counts once the window is closed. A record not seen at this size is aged by its file time,
-    so a subagent nobody has tracked (the watcher is dead) ages too.
+    so a subagent nobody has tracked (the watcher is dead) ages too. A record last written before the window was
+    opened again belongs to a process that is gone.
     """
     transcript = bound.get("transcript")
     if alive is False or not transcript or not Path(transcript).is_file():
@@ -474,11 +475,14 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
     for name, record in sorted(found.items()):
         info = record.stat() if record.is_file() else None
         size = info.st_size if info else 0
+        written = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat() if info else moment
+        if bound.get("reopened") and seconds_between(written, bound["reopened"]) > 0:
+            continue
         known = tracked.get(name)
         if known and known["size"] == size:
             grown_at = known["grown_at"]
         else:
-            grown_at = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat() if info else moment
+            grown_at = written
         quiet = seconds_between(grown_at, moment) >= stall_s
         blocked = quiet and open_call(bound["harness"], record)
         seen[name] = {"size": size, "grown_at": grown_at, "blocked": blocked}
@@ -1166,9 +1170,8 @@ def watch_live_chat(state: dict, snap: dict, actions: list) -> None:
     """A chat that keeps talking without artifacts is told once to change course, then the person is told."""
     moment, limits, session = snap["now"], snap["config"], snap["session"]
     blocked = [name for name, seen in state["subagents"].items() if seen["blocked"]]
-    told = state["notified"].get("blocked", [])
+    told, state["notified"]["blocked"] = state["notified"].get("blocked", []), blocked
     if set(blocked) - set(told):
-        state["notified"]["blocked"] = sorted({*told, *blocked})
         actions.append({"type": "notify", "text": f"서브에이전트의 도구 호출이 {int(limits['stall_s'] // 60)}분 넘게 "
                                                   "결과가 없다. 권한 확인을 기다리는지 채팅창을 확인한다"})
     if blocked or not chat_working(session) or state["state"] in ("waiting-live", "user-stopped", "waiting-human", "complete"):
@@ -1600,6 +1603,16 @@ def hook_seen(camp: pm.Campaign, name: str, harness: str, session: str) -> None:
     pm.write_json(path, data)
 
 
+def reopened_at(old: dict | None, fresh: dict) -> str | None:
+    """When the same session was first seen in another window process than before; None when it never was."""
+    if not old or old["session"] != fresh["session"]:
+        return None
+    known = old.get("pid_start") and fresh.get("pid_start") and old.get("pid_ns") == fresh.get("pid_ns")
+    if known and (old["pid"], old["pid_start"]) != (fresh["pid"], fresh["pid_start"]):
+        return pm.stamp()
+    return old.get("reopened")
+
+
 def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
     """Keep the session record and process of the bound session current from a hook's input."""
     if not watched(camp):
@@ -1613,6 +1626,7 @@ def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
     fresh = {**bound, "transcript": transcript or bound.get("transcript")}
     if pid:
         fresh.update(pid=pid, pid_start=pm.process_start(pid), pid_ns=pm.pid_namespace())
+        fresh["reopened"] = reopened_at(bound, fresh)
     if fresh != bound:
         state["bound"] = fresh
         save_state(camp, state)
@@ -1694,6 +1708,7 @@ def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
              "since": pm.stamp()}
     with camp.lock():
         state = load_state(camp)
+        bound["reopened"] = reopened_at(state["bound"], bound)
         state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
                      resumed_interrupts=0, chat=None, dry=[], subagents={}, earlier=[])
         save_state(camp, state)

@@ -10,6 +10,7 @@ watcher calls is a fake on a temporary PATH, and every home folder is temporary.
 from __future__ import annotations
 
 import fcntl
+import functools
 import json
 import os
 import shlex
@@ -1495,6 +1496,11 @@ class Delegating:
             state = sb.watch()
             state["listener"] = {"pid": window.pid, "pid_start": None}
             sb.write(sb.inst / "watch.json", state)
+        # hooks look for the harness among their ancestors: not the one that runs these tests
+        found = mock.patch.object(sys.modules["pm_watch"], "harness_process",
+                                  return_value=window.pid if harness == "claude" else None)
+        found.start()
+        case.addCleanup(found.stop)
         sb.tick(0)
         self.minute = 0
 
@@ -1725,6 +1731,53 @@ class DeadWatcherAndPermissionTests(unittest.TestCase):
                 for minute in range(30, 80, 5):
                     chat.tick(minute)
                 self.assertTrue(chat.sb.workers())
+
+    def test_a_window_opened_again_drops_the_subagents_of_the_old_one(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                chat = Delegating(self, harness)
+                chat.tick(5)
+                chat.claim()
+                chat.launch("kid1")
+                chat.calls_tool("kid1", 6)
+                chat.at(20)
+                again = ["watch", "bind", "--harness", harness, "--session", SESSION, "--pid"]
+                chat.sb.ok(*again, str(sleeper(self).pid))
+                bound = chat.sb.watch()["bound"]
+                running = functools.partial(sys.modules["pm_watch"].running_subagents, alive=True, tracked={}, stall_s=1200)
+                with mock.patch.object(sys.modules["pm_watch"], "transcript_held", return_value=None):
+                    self.assertEqual(running({**bound, "reopened": None}, moment=chat.at(60))[0], ["kid1"])
+                    self.assertEqual(running(bound, moment=chat.at(60))[0], [])
+                    chat.calls_tool("kid1", 61)          # the agent was resumed in the new window
+                    self.assertEqual(running(bound, moment=chat.at(90))[0], ["kid1"])
+
+    def test_a_reopened_window_reaches_a_worker(self):
+        chat = Delegating(self, "claude")
+        chat.tick(5)
+        chat.claim()
+        chat.launch("kid1")
+        chat.calls_tool("kid1", 6)
+        chat.tick(30)
+        chat.at(31)
+        with mock.patch.object(sys.modules["pm_watch"], "harness_process", return_value=sleeper(self).pid):
+            chat.sb.hook(SESSION, "claude", transcript_path=str(chat.record))
+        for minute in range(35, 90, 5):
+            chat.tick(minute)
+        self.assertTrue(chat.sb.workers())
+
+    def test_every_permission_wait_is_told(self):
+        chat = Delegating(self, "claude")
+        chat.tick(5)
+        chat.claim()
+        chat.launch("kid1")
+        for asked in (6, 60):
+            chat.calls_tool("kid1", asked)
+            for minute in range(asked + 4, asked + 44, 5):
+                chat.tick(minute)
+            chat.calls_tool("kid1", asked + 45, result=True)
+            chat.tick(asked + 46)
+        told = [a for a in chat.sb.alerts() if "권한 확인" in str(a)]
+        self.assertEqual((len(told), chat.sb.workers()), (2, []))
 
     def test_an_ended_wait_from_another_namespace_is_over(self):
         sb = Watch(self)
