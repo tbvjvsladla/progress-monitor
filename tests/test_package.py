@@ -6,8 +6,10 @@ Run from the package (skill) folder:
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -136,6 +138,94 @@ class Init(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         out = json.loads(done.stdout)
         self.assertEqual((out["status"], out["mode"], out["target"]), ("PASS", "template", "campaigns/_template"))
+
+
+def quoted_text(markdown: str) -> list[str]:
+    """Every fenced line and inline code span of a document."""
+    quoted, prose, fenced = [], [], False
+    for line in markdown.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            quoted.append(line.split("  #")[0])
+        else:
+            prose.append(line)
+    return quoted + re.findall(r"`([^`\n]+)`", "\n".join(prose))
+
+
+def subcommands(parser: argparse.ArgumentParser) -> dict:
+    return next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+
+
+def all_flags(parser: argparse.ArgumentParser) -> set:
+    found = set(parser._option_string_actions)
+    for child in subcommands(parser).values():
+        found |= all_flags(child)
+    return found
+
+
+def command_words(text: str) -> list[str]:
+    text = text.replace("\\|", "|")
+    if "pm.py" in text:
+        text = text.split("pm.py", 1)[1].lstrip('"')
+    text = re.sub(r"<[^>]*>", "<>", text).translate(str.maketrans("[]()", "    "))
+    words = text.split()
+    return words[1:] if words[:1] in (["pm"], ["PM"]) else words
+
+
+class DocumentedCommands(unittest.TestCase):
+    """A command or flag a reader copies from the skill must exist in the parser."""
+
+    def check(self, parser: argparse.ArgumentParser, words: list[str], where: str, seen: set) -> None:
+        path = []
+        chain = [parser]
+        rest = list(words)
+        while rest and subcommands(chain[-1]):
+            if rest[0].startswith("--"):          # a global flag and its value
+                if len(chain) > 1:
+                    break
+                self.assertIn(rest[0], parser._option_string_actions, where)
+                rest = rest[2:]
+                continue
+            if rest[0] == "<>":
+                return
+            names = rest.pop(0).split("|")
+            for name in names:
+                self.assertIn(name, subcommands(chain[-1]), where)
+            for name in names[1:]:
+                seen.add(" ".join([*path, name]))
+            path.append(names[0])
+            chain.append(subcommands(chain[-1])[names[0]])
+        seen.add(" ".join(path))
+        for index, word in enumerate(rest):
+            if not word.startswith("--"):
+                continue
+            actions = [p._option_string_actions.get(word) for p in chain]
+            action = next((a for a in reversed(actions) if a), None)
+            self.assertIsNotNone(action, f"{where}: {word}")
+            value = rest[index + 1] if index + 1 < len(rest) else ""
+            if action.choices and value and value != "<>" and not value.startswith("--"):
+                for choice in value.split("|"):
+                    self.assertIn(choice, action.choices, f"{where}: {word}")
+
+    def test_commands_and_flags_of_the_skill_exist(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import pm
+        parser = pm.build_parser()
+        seen: set = set()
+        for rel in ("SKILL.md", "references/watch.md"):
+            for text in quoted_text((PACKAGE / rel).read_text(encoding="utf-8")):
+                words = command_words(text)
+                where = f"{rel}: {text}"
+                if not words:
+                    continue
+                if words[0] in subcommands(parser) or "pm.py" in text:
+                    self.check(parser, words, where, seen)
+                elif words[0].startswith("--"):
+                    self.assertIn(words[0], all_flags(parser), where)
+        for name in ("open", "watch bind", "watch install", "watch doctor", "watch claim", "watch wait",
+                     "watch uninstall", "hitl open", "policy set", "approval add", "briefing set"):
+            self.assertIn(name, seen)
 
 
 class Distribution(unittest.TestCase):
