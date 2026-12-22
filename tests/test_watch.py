@@ -1401,6 +1401,37 @@ class WatchedStopHookTests(unittest.TestCase):
         sb.at(30)
         self.assertEqual((self.releases_after(sb), len(sb.alerts())), (6, 1))
 
+    def test_an_unusable_executor_is_not_a_live_watcher(self):
+        sb = Watch(self)
+        sb.bind()
+        sb.tick(0)
+        state = sb.watch()
+        state["executor"] = {"kind": "auth", "failures": 1, "retry_at": None, "detail": "401"}
+        sb.write(sb.inst / "watch.json", state)
+        before = len(sb.alerts())
+        self.assertEqual((self.releases_after(sb), len(sb.alerts()) - before), (6, 1))
+
+
+class WaitingChatTests(unittest.TestCase):
+    def run_chat(self, hours: int) -> ChatAgent:
+        agent = ChatAgent(self, lambda sb, n: sb.ok(
+            "watch", "wait", "--pid", str(os.getpid()), "--reason", "training",
+            "--until", (sb.clock + timedelta(minutes=agent.minute + 30)).isoformat()))
+        for _ in range(hours * 12):
+            agent.step()
+        return agent
+
+    def test_a_turn_that_ends_on_a_registered_wait_is_not_dry(self):
+        agent = self.run_chat(1)
+        state = agent.sb.watch()
+        self.assertGreaterEqual(len(agent.claims), 1)
+        self.assertEqual((state["dry"], agent.sb.workers()), ([], []))
+
+    def test_endless_waits_without_strong_progress_still_reach_a_worker(self):
+        agent = self.run_chat(12)
+        self.assertLessEqual(len(agent.claims), 12)
+        self.assertGreaterEqual(len(agent.sb.workers()), 1)
+
 
 class SecondTrialTests(unittest.TestCase):
     def test_replay_of_the_second_trial(self):

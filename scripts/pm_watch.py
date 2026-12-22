@@ -744,6 +744,15 @@ def claimed_turn_open(state: dict, session: dict | None) -> bool:
         and session["turn"] == "open" and session["alive"] is not False
 
 
+def left_waiting(state: dict, snap: dict, key: str) -> bool:
+    """True when a chat ended its turn on registered live work; the same item may do so CHAT_LIMIT times."""
+    if not snap["live"]:
+        return False
+    entry = ladder_entry(state, key)
+    entry["chat_waits"] = entry.get("chat_waits", 0) + 1
+    return entry["chat_waits"] <= CHAT_LIMIT
+
+
 def close_chat(state: dict) -> None:
     """Count how a chat resume ended: without strong progress it is held against the item and the chat."""
     chat, state["chat"] = state["chat"], None
@@ -771,7 +780,11 @@ def settle_chat(state: dict, snap: dict, strong: bool) -> None:
     over = (chat["claimed"] or delivered) and session["turn"] == "idle"
     period = snap["config"]["period_s"] or snap["config"]["stall_s"]
     working = chat["claimed"] and session["turn"] == "open"
-    if over or (not working and seconds_between(chat["at"], snap["now"]) >= period):
+    if over and not chat["strong"] and left_waiting(state, snap, chat["identity"]):
+        state["chat"] = None
+        if state["attempt"] and state["attempt"]["tick"] == chat["tick"]:
+            state["attempt"] = None
+    elif over or (not working and seconds_between(chat["at"], snap["now"]) >= period):
         close_chat(state)
 
 
@@ -1344,12 +1357,12 @@ def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
 
 
 def live_watcher(camp: pm.Campaign, session: str) -> bool:
-    """True when ticks are arriving for this chat session, so the watcher takes over once it stops."""
+    """True when ticks are arriving for this chat session and an executor is usable, so the watcher takes over."""
     if not watched(camp):
         return False
     state = load_state(camp)
     bound, last = state["bound"], state["last_tick"]
-    if not bound or bound["session"] != session or state["paused"] or not last:
+    if not bound or bound["session"] != session or state["paused"] or state["executor"] or not last:
         return False
     return seconds_between(last, pm.stamp()) <= 2 * config(camp)["tick_s"]
 
