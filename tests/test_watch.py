@@ -12,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shlex
 import subprocess
 import sys
 import unittest
@@ -71,6 +72,7 @@ class Watch(Sandbox):
         case.addCleanup(root.stop)
         if worker:
             watch.setdefault("worker", {"harness": worker})
+        watch.setdefault("tick_minutes", 60)          # tests jump the clock; a jump past twice this is a sleep gap
         self.edit_decl(lambda d: d.update(watch=watch))
         self.window = None
         self.record = self.tmp / "codex" / "sessions" / f"rollout-{SESSION}.jsonl"
@@ -235,7 +237,7 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn("watch", sb.ok("status"))
         sb.tick(0)
         self.assertEqual(sb.ok("status")["watch"]["state"], "unproven")
-        sb.at(30)
+        sb.at(150)
         self.assertEqual(len(sb.ok("status")["watch"]["warnings"]), 1)
 
 
@@ -309,7 +311,7 @@ class LadderTests(unittest.TestCase):
         sb = Watch(self)
         sb.tick(0)
         sb.tick(25)
-        sb.finish_worker(json.dumps({"type": "result", "is_error": True, "result": "401 unauthorized"}), code=1)
+        sb.finish_worker(json.dumps({"type": "turn.failed", "error": {"message": "unexpected status 401"}}), code=1)
         sb.tick(26)
         self.assertEqual((sb.tick(600)["state"], len(sb.workers())), ("executor-down", 1))
         sb.ok("watch", "resume", "--reason", "logged in again")
@@ -325,6 +327,7 @@ class LadderTests(unittest.TestCase):
         out = sb.tick(46)
         self.assertIn({"type": "stop-worker", "unit": unit}, out["actions"])
         self.assertEqual([c[-1] for c in sb.calls("systemctl") if "stop" in c], [unit])
+        sb.tick(47)
         self.assertEqual(sb.watch()["metrics"]["worker_no_output"], 1)
         chat = Watch(self)
         chat.bind(turn="open")
@@ -554,8 +557,469 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(sb.ok("watch", "tick")["skipped"], "complete")
         other = Watch(self)
         other.tick(0)
-        other.tick(120)
-        self.assertEqual(other.ledger()[-1]["gap_seconds"], 7200.0)
+        other.tick(180)
+        self.assertEqual(other.ledger()[-1]["gap_seconds"], 10800.0)
+
+
+def sleeper(case: unittest.TestCase) -> subprocess.Popen:
+    process = subprocess.Popen(["sleep", "300"])
+    case.addCleanup(process.wait)
+    case.addCleanup(process.kill)
+    return process
+
+
+def script(sb: Watch, name: str, body: str) -> None:
+    """Replace a fake program by one that also runs `body` (names of the fake are in scope)."""
+    (sb.fake / name).write_text(FAKE + body, encoding="utf-8")
+
+
+def pm_call(sb: Watch, *args: str) -> str:
+    """Source of a subprocess call to the real executor, for use inside a fake program."""
+    command = [sys.executable, "-B", str(HERE.parent / "scripts" / "pm.py"), "--campaigns", str(sb.base), *args]
+    return (f"import subprocess\nsubprocess.run({command!r}, check=True, capture_output=True, "
+            f"env={{**os.environ, 'PM_PROJECT_ROOT': {str(sb.tmp)!r}}})\n")
+
+
+def periodic(sb: Watch, turn: str = "idle") -> None:
+    sb.ok("briefing", "set", "--every-minutes", "10", "--ref", "chat")
+    sb.bind(turn=turn)
+    sb.tick(0)
+
+
+class StoppedChatTests(unittest.TestCase):
+    def test_interrupted_chat_gets_reports_only_and_stays_stopped(self):
+        sb = Watch(self)
+        periodic(sb, turn="open")
+        sb.turn("turn_aborted")
+        self.assertEqual(sb.tick(10)["state"], "user-stopped")
+        text = sb.calls("codex")[-1][-1]
+        self.assertIn("현황만 보고", text)
+        for word in ("계속한다", "watch claim", "이어 간다"):
+            self.assertNotIn(word, text)
+        sb.answer_queued()
+        self.assertIsNone(sb.hook(SESSION, "codex"))
+        for minute in (15, 40, 70):
+            self.assertEqual(sb.tick(minute)["state"], "user-stopped")
+        self.assertEqual((sb.workers(), len(sb.alerts())), ([], 1))
+        sb.turn("task_started")
+        sb.say("user", "<environment_context>cwd</environment_context>")
+        self.assertEqual(sb.tick(71)["state"], "user-stopped")
+        sb.say("user", "go on please")
+        sb.turn("task_complete")
+        self.assertNotEqual(sb.tick(72)["state"], "user-stopped")
+
+    def test_watch_resume_lifts_an_interrupt(self):
+        sb = Watch(self)
+        sb.bind(turn="open")
+        sb.turn("turn_aborted")
+        sb.tick(0)
+        sb.ok("watch", "resume", "--reason", "carry on")
+        sb.tick(1)
+        self.assertNotEqual(sb.tick(30)["state"], "user-stopped")
+
+    def test_watch_pause_refuses_claim_and_holds_the_stop_hook(self):
+        sb = Watch(self)
+        periodic(sb)
+        sb.tick(25)
+        asked = sb.watch()["attempt"]["tick"]
+        sb.ok("watch", "pause", "--reason", "stop")
+        self.assertEqual(sb.no("watch", "claim", str(asked))["refused"], "watch-paused")
+        self.assertIsNone(sb.hook(SESSION, "codex"))
+        sb.answer_queued()
+        sb.tick(40)
+        self.assertNotIn("계속한다", sb.calls("codex")[-1][-1])
+        self.assertIn("현황만 보고", sb.calls("codex")[-1][-1])
+
+
+class WorkerControlTests(unittest.TestCase):
+    def test_pause_during_the_launch_stops_the_new_worker(self):
+        for command in (("watch", "pause", "--reason", "x"), ("pause", "--reason", "x")):
+            with self.subTest(command=command[0]):
+                sb = Watch(self)
+                sb.tick(0)
+                script(sb, "systemd-run", pm_call(sb, *command))
+                sb.tick(25)
+                unit = sb.workers()[0][3].split("=", 1)[1]
+                self.assertEqual((sb.fake / f"unit-{unit}").read_text(), "inactive")
+                self.assertIsNone(sb.watch()["worker"])
+
+    def test_a_hanging_queue_does_not_lose_the_worker(self):
+        sb = Watch(self)
+        periodic(sb)
+        sb.tick(25)
+        sb.answer_queued()
+        script(sb, "codex", "import time\ntime.sleep(20)\n")
+        sb.at(46)
+        with mock.patch.object(sys.modules["pm_watch"], "CALL_TIMEOUT_S", 1.5):
+            code, out = sb.pm("watch", "tick")
+        self.assertEqual(code, 0, out)
+        self.assertIn("TimeoutExpired", " ".join(out["errors"]))
+        self.assertIn("errors", sb.ledger()[-1])
+        self.assertIsNone(sb.watch()["message"])
+        self.assertEqual(sb.watch()["worker"]["unit"], sb.workers()[0][3].split("=", 1)[1])
+        script(sb, "codex", "")
+        sb.tick(47)
+        sb.tick(48)
+        self.assertEqual(len(sb.workers()), 1)
+
+    def test_a_launch_that_times_out_is_asked_about_not_repeated(self):
+        sb = Watch(self)
+        sb.tick(0)
+        script(sb, "systemd-run", "import time\ntime.sleep(20)\n")
+        sb.at(25)
+        with mock.patch.object(sys.modules["pm_watch"], "CALL_TIMEOUT_S", 1.5):
+            code, out = sb.pm("watch", "tick")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(sb.watch()["worker"]["intent"])
+        sb.tick(26)
+        self.assertEqual((len(sb.workers()), sb.watch()["worker"]["intent"]), (1, False))
+
+    def test_a_worker_that_cannot_be_stopped_keeps_the_campaign(self):
+        sb = Watch(self)
+        sb.tick(0)
+        sb.tick(25)
+        unit = sb.watch()["worker"]["unit"]
+        script(sb, "systemctl", "if 'stop' in args:\n    (folder / ('unit-' + args[-1])).write_text('active')\n"
+                                "    sys.exit(1)\n")
+        for minute in (50, 75, 100):
+            sb.tick(minute)
+        self.assertEqual((sb.watch()["worker"]["unit"], len(sb.workers()), len(sb.alerts())), (unit, 1, 1))
+        self.assertEqual(sb.no("watch", "claim", "1")["refused"], "worker-running")
+        script(sb, "systemctl", "")
+        sb.tick(101)
+        sb.tick(102)
+        self.assertNotEqual((sb.watch()["worker"] or {}).get("unit"), unit)
+
+    def test_weak_only_workers_are_handed_over(self):
+        sb = Watch(self)
+        sb.tick(0)
+        minute = 0
+        for count in range(150):
+            minute += 5
+            sb.tick(minute)
+            if sb.watch()["worker"]:
+                (sb.target / "alpha" / "scratch.tmp").write_text("x" * (count + 1), encoding="utf-8")
+                sb.finish_worker()
+            if sb.events("hitl"):
+                break
+        self.assertEqual([(h["kind"], h["cell"]) for h in sb.events("hitl")], [("hang", "a1")])
+        self.assertEqual(len(sb.workers()), 3)
+
+    def test_each_attempt_gets_its_own_budget_window(self):
+        sb = Watch(self)
+        sb.tick(0)
+        starts = []
+        for count in range(60):
+            minute = 5 * (count + 1)
+            (sb.target / "alpha" / "scratch.tmp").write_text("x" * (count + 1), encoding="utf-8")
+            sb.tick(minute)
+            if sb.watch()["worker"]:
+                starts.append(minute)
+                sb.finish_worker()
+        self.assertGreaterEqual(starts[1] - starts[0], 90)
+
+    def test_output_does_not_extend_the_phase_budget(self):
+        sb = Watch(self)
+        sb.edit_decl(lambda d: d["budgets"].update(phase_minutes=30))
+        sb.tick(0)
+        sb.tick(25)
+        unit = sb.watch()["worker"]["unit"]
+        log = sb.inst / sb.watch()["worker"]["log"]
+        for count, minute in enumerate((35, 45, 55), 1):
+            log.parent.mkdir(exist_ok=True)
+            log.write_text("line\n" * count, encoding="utf-8")
+            out = sb.tick(minute)
+        self.assertIn({"type": "stop-worker", "unit": unit}, out["actions"])
+
+    def test_sleep_gap_counts_for_no_clock(self):
+        sb = Watch(self)
+        sb.tick(0)
+        sb.tick(25)
+        out = sb.tick(400)
+        self.assertNotIn("stop-worker", [a["type"] for a in out["actions"]])
+        self.assertEqual((sb.watch()["worker"]["active_s"], sb.watch()["metrics"]["idle_seconds"]), (0.0, 1500.0))
+
+    def test_worker_handles_gate_and_asks_for_real(self):
+        sb = Watch(self)
+        sb.finish("b1")
+        sb.tick(0)
+        script(sb, "codex", r"""
+import shlex, subprocess
+lines = dict(l[2:].split(": ", 1) for l in args[-1].splitlines() if l.startswith("- ") and ": " in l)
+subprocess.run(shlex.split(lines["명령"]), check=True)
+subprocess.run(shlex.split(lines["실행기"]) + ["hitl", "open", "--group", "g-a", "--kind", "scope",
+                                             "--question", "may alpha change its format?"], check=True)
+""")
+        script(sb, "systemd-run", """
+import subprocess
+env = dict(a[len('--setenv='):].split('=', 1) for a in args if a.startswith('--setenv='))
+cwd = next(a.split('=', 1)[1] for a in args if a.startswith('--working-directory='))
+subprocess.run(args[args.index('/bin/sh'):], env={**os.environ, **env}, cwd=cwd, check=True)
+(folder / ('unit-' + unit)).write_text('inactive')
+""")
+        # the printed command is relative to the project the package was imported in; point it at this copy
+        with mock.patch.object(pm, "PM", f"python3 -B {HERE.parent / 'scripts' / 'pm.py'}"):
+            sb.tick(25)
+        self.assertEqual((sb.inst / "logs" / "worker-2.exit").read_text().strip(), "0")
+        self.assertEqual(len(sb.receipts("beta-unit")), 1)
+        self.assertIn("may alpha change its format?", [h["question"] for h in sb.ok("status")["waiting"]])
+
+    def test_task_failure_text_is_not_an_executor_failure(self):
+        sb = Watch(self)
+        sb.tick(0)
+        sb.tick(25)
+        lines = [{"type": "item.completed", "item": {"type": "error", "message": "usage limit in test output"}},
+                 {"type": "turn.failed", "error": {"message": "tests failed: connection refused, 401"}}]
+        sb.finish_worker("\n".join(map(json.dumps, lines)), code=1)
+        sb.tick(26)
+        self.assertEqual((sb.watch()["executor"], sb.watch()["metrics"]["worker_no_output"]), (None, 1))
+
+    def test_claude_terminal_event_fields(self):
+        kind = sys.modules["pm_watch"].failure_kind
+        def result(**fields):
+            return json.dumps({"type": "result", "is_error": True, **fields})
+        self.assertEqual(kind("claude", result(api_error_status=429, result="x"))["kind"], "transient")
+        self.assertEqual(kind("claude", result(api_error_status=401, result="x"))["kind"], "auth")
+        code = json.dumps({"type": "assistant", "error": "rate_limit"})
+        self.assertEqual(kind("claude", code + "\n" + result(result="x"))["kind"], "transient")
+        self.assertIsNone(kind("claude", result(result="the build failed: connection refused")))
+        self.assertIsNone(kind("agy", "usage limit"))
+
+    def test_artifact_clears_the_executor_backoff(self):
+        sb = Watch(self)
+        sb.tick(0)
+        sb.tick(25)
+        sb.finish_worker(json.dumps({"type": "error", "message": "You've hit your usage limit"}), code=1)
+        sb.tick(26)
+        (sb.target / "alpha" / "n.txt").write_text("1", encoding="utf-8")
+        sb.tick(27)
+        self.assertIsNone(sb.watch()["executor"])
+        self.assertEqual(sb.tick(40)["actions"], [])
+
+
+class PermissionTests(unittest.TestCase):
+    def command(self, sb: Watch) -> list[str]:
+        sb.tick(0)
+        sb.tick(25)
+        return shlex.split(sb.workers()[-1][-3])
+
+    def test_codex_worker_may_write_the_campaign_target_and_git(self):
+        sb = Watch(self)
+        command = self.command(sb)
+        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
+        added = {command[i + 1] for i, word in enumerate(command) if word == "--add-dir"}
+        target = sb.target.resolve()
+        self.assertEqual(added, {str(sb.base.resolve()), str(target), str(target / ".git")})
+
+    def test_wide_permission_needs_a_recorded_policy(self):
+        sb = Watch(self, worker=None)
+        sb.edit_decl(lambda d: d["watch"].update(worker={"harness": "codex", "permission": "danger-full-access"}))
+        sb.tick(0)
+        self.assertIn("policy set", sb.tick(25)["errors"][0])
+        self.assertEqual(sb.workers(), [])
+        sb.no("policy", "set", "--worker-permission", "danger-full-access", "--ref", " ", code=2)
+        allowed = Watch(self)
+        allowed.ok("policy", "set", "--worker-permission", "danger-full-access", "--ref", "chat: yes")
+        self.assertIn("danger-full-access", self.command(allowed))
+
+    def test_install_warns_when_the_worker_may_not_write(self):
+        sb = Watch(self, worker="claude")
+        out = sb.ok("watch", "install")
+        self.assertEqual(out["worker_permission"], {"harness": "claude", "value": "harness-default"})
+        self.assertIn("warning", out)
+        self.assertNotIn("warning", Watch(self).ok("watch", "install"))
+
+
+class NamespaceTests(unittest.TestCase):
+    def gate(self, sb: Watch, **fields) -> None:
+        (sb.inst / "gates").mkdir(exist_ok=True)
+        sb.write(sb.inst / "gates" / "g-b.status.json", {
+            "schema_version": 2, "group": "g-b", "state": "pending", "runs": 1, "members": [], "checks": [],
+            "started": os.environ["PM_NOW"], "ended": None, **fields})
+
+    def test_a_gate_in_an_unresolvable_namespace_is_not_dead(self):
+        sb = Watch(self)
+        sb.tick(0)
+        sb.at(25)
+        self.gate(sb, pid=3999999, pid_ns="pid:[1]")
+        self.assertEqual(sb.ok("watch", "tick")["state"], "waiting-live")
+
+    def test_host_pid_is_found_through_nspid(self):
+        sb = Watch(self)
+        proc = sb.tmp / "proc"
+        (proc / "4242" / "ns").mkdir(parents=True)
+        os.symlink("pid:[111]", proc / "4242" / "ns" / "pid")
+        (proc / "4242" / "status").write_text("Name:\tx\nNSpid:\t4242\t7\n", encoding="utf-8")
+        (proc / "4242" / "stat").write_text("4242 (x) S " + " ".join(["1"] * 18 + ["555"]), encoding="utf-8")
+        with mock.patch.object(pm, "PROC", proc):
+            self.assertTrue(pm.record_alive({"pid": 7, "pid_ns": "pid:[111]", "pid_start": "555"}))
+            self.assertIsNone(pm.record_alive({"pid": 8, "pid_ns": "pid:[111]"}))
+
+    def test_records_carry_the_namespace(self):
+        sb = Watch(self)
+        sb.bind()
+        self.assertEqual(sb.watch()["bound"]["pid_ns"], os.readlink("/proc/self/ns/pid"))
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_doctor_ignores_other_sessions_and_earlier_bindings(self):
+        sb = Watch(self)
+        hooks = sb.tmp / ".codex" / "hooks.json"
+        hooks.parent.mkdir()
+        sb.write(hooks, pm.hook_snippet("codex"))
+        sb.ok("briefing", "set", "--every-minutes", "10", "--ref", "c")
+        sb.bind()
+        sb.tick(0)
+        sb.tick(10)
+        sb.answer_queued()
+        sb.tick(11)
+        sb.hook(SESSION, "codex")
+        sb.hook("other-session", "codex")
+        checks = sb.no("watch", "doctor")["checks"]
+        self.assertEqual((checks["stop_hook"]["state"], checks["delivery"]["state"]), ("ok", "ok"))
+        sb.at(12)
+        sb.ok("watch", "bind", "--harness", "codex", "--session", "other-session", "--pid", str(sb.window.pid))
+        checks = sb.no("watch", "doctor")["checks"]
+        self.assertEqual((checks["stop_hook"]["state"], checks["delivery"]["state"]), ("unproven", "unproven"))
+        sb.at(20)
+        sb.ok("watch", "bind", "--harness", "codex", "--session", SESSION, "--pid", str(sb.window.pid))
+        self.assertEqual(sb.no("watch", "doctor")["checks"]["stop_hook"]["state"], "unproven")
+
+    def test_doctor_timer_needs_an_active_unit(self):
+        sb = Watch(self)
+        sb.ok("watch", "install", "--apply")
+        self.assertEqual(sb.no("watch", "doctor")["checks"]["timer"]["state"], "unproven")
+        timer = next(Path(sb.ok("watch", "install")["folder"]).glob("*.timer")).name
+        (sb.fake / f"unit-{timer}").write_text("active", encoding="utf-8")
+        self.assertEqual(sb.no("watch", "doctor")["checks"]["timer"]["state"], "ok")
+
+
+class MessageTests(unittest.TestCase):
+    def listener(self, sb: Watch) -> subprocess.Popen:
+        window = sleeper(self)
+        record = sb.tmp / "claude" / "projects" / "p" / f"{SESSION}.jsonl"
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"type": "assistant", "message": {"stop_reason": "end_turn"}}) + "\n",
+                          encoding="utf-8")
+        sb.ok("watch", "bind", "--harness", "claude", "--session", SESSION, "--pid", str(window.pid))
+        state = sb.watch()
+        state["listener"] = {"pid": window.pid, "pid_start": None}
+        sb.write(sb.inst / "watch.json", state)
+        sb.tick(0)
+        sb.tick(25)
+        self.assertTrue((sb.inst / "watch-outbox.json").is_file())
+        return window
+
+    def test_a_dropped_message_leaves_no_outbox(self):
+        sb = Watch(self)
+        window = self.listener(sb)
+        window.kill()
+        window.wait()
+        sb.tick(26)
+        self.assertIsNone(sb.ok("watch", "listen", "--timeout-s", "0").get("message"))
+
+    def test_bind_and_pause_remove_the_outbox(self):
+        for command in (("watch", "pause", "--reason", "x"), ("pause", "--reason", "x"),
+                        ("watch", "bind", "--harness", "claude", "--session", "s2", "--pid", "1")):
+            with self.subTest(command=command[:2]):
+                sb = Watch(self)
+                self.listener(sb)
+                sb.ok(*command)
+                self.assertFalse((sb.inst / "watch-outbox.json").exists())
+
+    def test_listen_prints_only_the_current_message(self):
+        sb = Watch(self)
+        self.listener(sb)
+        state = sb.watch()
+        state["message"] = None
+        sb.write(sb.inst / "watch.json", state)
+        self.assertIsNone(sb.ok("watch", "listen", "--timeout-s", "0").get("message"))
+
+    def test_failed_queue_keeps_the_briefing(self):
+        sb = Watch(self)
+        periodic(sb)
+        script(sb, "codex", "sys.exit(1)\n")
+        before = sb.watch()["brief_at"]
+        sb.tick(10)
+        self.assertEqual((sb.watch()["brief_at"], sb.watch()["message"]), (before, None))
+        script(sb, "codex", "")
+        sb.tick(11)
+        self.assertEqual(sb.watch()["message"]["status"], "queued")
+
+    def test_failed_notification_is_retried_and_shown(self):
+        sb = Watch(self)
+        sb.bind(turn="open")
+        sb.tick(0)
+        script(sb, "powershell.exe", "sys.exit(1)\n")
+        sb.tick(25)
+        self.assertEqual(len(sb.ok("status")["watch"]["notices"]), 1)
+        script(sb, "powershell.exe", "")
+        sb.tick(26)
+        self.assertEqual(sb.watch()["notices"], [])
+        self.assertEqual(len(sb.calls("powershell.exe")), 2)
+
+
+class WriterTests(unittest.TestCase):
+    def test_a_claim_blocks_workers_when_the_turn_cannot_be_read(self):
+        sb = Watch(self)
+        window = sleeper(self)
+        sb.ok("watch", "bind", "--harness", "agy", "--session", SESSION, "--pid", str(window.pid))
+        state = sb.watch()
+        state["listener"] = {"pid": window.pid, "pid_start": None}
+        sb.write(sb.inst / "watch.json", state)
+        sb.tick(0)
+        sb.tick(25)
+        sb.ok("watch", "claim", str(sb.watch()["attempt"]["tick"]))
+        sb.tick(46)
+        sb.tick(70)
+        self.assertEqual(sb.workers(), [])
+
+    def test_an_open_turn_blocks_every_resume(self):
+        sb = Watch(self)
+        sb.bind(turn="open")
+        sb.tick(0)
+        for minute in (25, 50):
+            sb.say("assistant", f"still at it {minute}")
+            self.assertEqual(sb.tick(minute)["state"], "stalled")
+        self.assertEqual((sb.workers(), sb.watch()["attempt"], sb.watch()["message"]), ([], None, None))
+
+    def test_live_chat_without_artifacts_is_nudged_once_then_reported(self):
+        sb = Watch(self)
+        sb.bind(turn="open")
+        sb.tick(0)
+        payload = json.dumps({"session_id": SESSION, "transcript_path": str(sb.record)})
+        nudges = []
+        for minute in (25, 30, 50, 60):
+            sb.say("assistant", f"trying again {minute}")
+            sb.tick(minute)
+            data = sb.pm("post-tool-hook", "--harness", "codex", stdin=payload)[1]
+            nudges += [minute] if data and "watch wait" in data["hookSpecificOutput"]["additionalContext"] else []
+        self.assertEqual((nudges, len(sb.alerts())), ([25], 1))
+
+
+class CompatibilityTests(unittest.TestCase):
+    def test_previous_pm_reads_a_new_instance(self):
+        old = subprocess.run(["git", "-C", str(HERE.parent), "show", "2cb73ca:scripts/pm.py"], capture_output=True,
+                             text=True, check=False)
+        if old.returncode != 0:
+            self.skipTest("the previous version is not in this copy's history")
+        sb = Watch(self)
+        sb.edit_decl(lambda d: (d.update(decisions={"cell_changes": "ask"}), d["briefing"].update(every_minutes=10)))
+        sb.bind()
+        sb.tick(0)
+        sb.tick(25)
+        path = sb.tmp / "old" / "scripts" / "pm.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(old.stdout, encoding="utf-8")
+        statuses = []
+        for program in (path, HERE.parent / "scripts" / "pm.py"):
+            done = subprocess.run([sys.executable, "-B", str(program), "--campaigns", str(sb.base), "status"],
+                                  capture_output=True, text=True, check=True,
+                                  env={**os.environ, "PM_PROJECT_ROOT": str(sb.tmp)})
+            statuses.append(json.loads(done.stdout))
+        before, after = statuses
+        self.assertTrue(before["ok"] and after["ok"])
+        self.assertLessEqual(set(before), set(after))
 
 
 class SetupTests(unittest.TestCase):

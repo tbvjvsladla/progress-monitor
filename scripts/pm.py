@@ -177,6 +177,54 @@ def alive(pid: object) -> bool:
     return True
 
 
+PROC = Path("/proc")
+
+
+def pid_namespace() -> str | None:
+    """The pid namespace of this process; a sandbox has its own, where the numbers mean something else."""
+    try:
+        return os.readlink(PROC / "self" / "ns" / "pid")
+    except FileNotFoundError:
+        return None
+
+
+def process_start(pid: int) -> str | None:
+    """The kernel's start time of a process, which tells a reused pid from the original one."""
+    try:
+        text = (PROC / str(pid) / "stat").read_text(encoding="utf-8")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return text.rsplit(")", 1)[1].split()[19]
+
+
+def host_pid(pid: int, namespace: str) -> int | None:
+    """This process's number for a pid recorded inside another namespace, or None when it cannot be found."""
+    for folder in PROC.glob("[0-9]*"):
+        try:
+            if os.readlink(folder / "ns" / "pid") != namespace:
+                continue
+            status = (folder / "status").read_text(encoding="utf-8")
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue          # it ended meanwhile, or belongs to someone else
+        numbers = next((line.split()[1:] for line in status.splitlines() if line.startswith("NSpid:")), [])
+        if numbers and numbers[-1] == str(pid):
+            return int(folder.name)
+    return None
+
+
+def record_alive(record: dict | None) -> bool | None:
+    """Whether a recorded process runs: True, False, or None when nobody can tell (which is not dead)."""
+    if not record or not record.get("pid"):
+        return None
+    pid, namespace = record["pid"], record.get("pid_ns")
+    if namespace and namespace != pid_namespace():
+        pid = host_pid(pid, namespace)
+        if pid is None:
+            return None
+    start = process_start(pid)
+    return start is not None and record.get("pid_start") in (None, start)
+
+
 def git(root: Path, *args: str) -> tuple[int, str]:
     try:
         done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
@@ -763,8 +811,22 @@ def member_attempts(camp: Campaign, group: str) -> dict:
 
 
 def running_elsewhere(gate: dict) -> bool:
-    return bool(gate.get("started")) and not gate.get("ended") and gate.get("pid") != os.getpid() \
-        and alive(gate.get("pid"))
+    if not gate.get("started") or gate.get("ended"):
+        return False
+    namespace = gate.get("pid_ns")
+    if not namespace or namespace == pid_namespace():
+        return gate.get("pid") != os.getpid() and alive(gate.get("pid"))
+    state = record_alive(gate)
+    if state is None:          # cannot tell: it counts as running until its checks' time limit is over
+        started = parse_time(gate.get("started"))
+        return started is not None and (now() - started).total_seconds() <= gate.get("limit_s", 0)
+    return state
+
+
+def run_record(camp: Campaign, names: list[str]) -> dict:
+    """What a starting gate records about itself, so that another process can tell whether it still runs."""
+    limit = sum(camp.check(n).get("timeout_s") or camp.budget("check_timeout_s") for n in names)
+    return {"pid": os.getpid(), "pid_ns": pid_namespace(), "limit_s": limit or camp.budget("check_timeout_s")}
 
 
 # --- commands: open, pause, resume, phases --------------------------------------
@@ -904,10 +966,14 @@ def cmd_briefing_set(camp: Campaign, args) -> dict:
 def cmd_policy_set(camp: Campaign, args) -> dict:
     if not args.ref.strip():
         raise Usage("policy set needs --ref (where the user's decision is recorded)")
+    changes = {key: value for key, value in (("cell_changes", args.cell_changes),
+                                             ("worker_permission", args.worker_permission)) if value}
+    if not changes:
+        raise Usage("policy set needs --cell-changes or --worker-permission")
     with camp.lock():
-        camp.decl["decisions"] = {**(camp.decl.get("decisions") or {}), "cell_changes": args.cell_changes}
+        camp.decl["decisions"] = {**(camp.decl.get("decisions") or {}), **changes}
         camp.save_decl()
-        camp.emit("policy-set", cell_changes=args.cell_changes, ref=args.ref)
+        camp.emit("policy-set", ref=args.ref, **changes)
         return {"ok": True, "decisions": camp.decl["decisions"]}
 
 
@@ -1147,7 +1213,7 @@ def cmd_gate_run(camp: Campaign, args) -> dict:
             raise Refused("no-checks")
         check_force(camp, names, args.force, args.reason)
         members = member_attempts(camp, group)
-        gate.update(started=stamp(), ended=None, pid=os.getpid(), runs=gate.get("runs", 0) + 1)
+        gate.update(started=stamp(), ended=None, runs=gate.get("runs", 0) + 1, **run_record(camp, names))
         camp.save_gate(group, gate)
     results, hitl = run_checks(camp, names, "gate", args.force, args.reason, {"group": group}) if names else ([], None)
     for vcell in verify_cells:
@@ -1161,7 +1227,8 @@ def cmd_gate_run(camp: Campaign, args) -> dict:
         ended = now()
         seconds = round((ended - (parse_time(gate.get("started")) or ended)).total_seconds(), 3)
         gate.update(state=state, ended=stamp(ended), checks=results, hitl=hitl if state == "waiting" else None)
-        gate.pop("pid", None)
+        for key in ("pid", "pid_ns", "limit_s"):
+            gate.pop(key, None)
         closed = []
         if state == "passed":
             gate["members"] = list(members)
@@ -1232,7 +1299,7 @@ def cmd_final_run(camp: Campaign, args) -> dict:
         if gate["state"] == "passed" and args.force is None and final_current(camp, gate):
             return {"ok": True, "state": "passed", "note": "already-passed", "checks": gate.get("checks")}
         check_force(camp, names, args.force, args.reason)
-        gate.update(started=stamp(), ended=None, pid=os.getpid(), runs=gate.get("runs", 0) + 1)
+        gate.update(started=stamp(), ended=None, runs=gate.get("runs", 0) + 1, **run_record(camp, names))
         camp.save_gate(FINAL, gate)
     results, hitl = run_checks(camp, names, "final", args.force, args.reason, {"final": True})
     with camp.lock():
@@ -1244,7 +1311,8 @@ def cmd_final_run(camp: Campaign, args) -> dict:
         ended = now()
         seconds = round((ended - (parse_time(gate.get("started")) or ended)).total_seconds(), 3)
         gate.update(state=state, ended=stamp(ended), checks=results, hitl=hitl if state == "waiting" else None)
-        gate.pop("pid", None)
+        for key in ("pid", "pid_ns", "limit_s"):
+            gate.pop(key, None)
         gate.pop("members", None)
         camp.save_gate(FINAL, gate)
         camp.emit("final", state=state, seconds=seconds, note=note,
@@ -3536,6 +3604,7 @@ def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dic
             return None
     import pm_watch
     session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+    pm_watch.hook_seen(camp, "stop", harness, session)
     monitor = camp.monitor()
     if monitor["session"] and monitor["session"] != session:
         return None                                                    # rule 2
@@ -3571,7 +3640,10 @@ def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dic
         monitor["released"] = True
         camp.save_monitor(monitor)
         if pm_watch.watched(camp):
-            pm_watch.notify(camp.dir, "종료 훅이 연속 차단 상한에 닿아 세션을 놓아주었다")
+            text = "종료 훅이 연속 차단 상한에 닿아 세션을 놓아주었다"
+            state = pm_watch.load_state(camp)
+            pm_watch.note_notice(state, text, pm_watch.notify(camp.dir, text))
+            pm_watch.save_state(camp, state)
         return None                                                    # rule 6
     monitor["blocks"] += 1
     monitor["total_blocks"] += 1
@@ -3640,8 +3712,6 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
             _emit_hook_noop(harness)
             return
         with camp.lock(wait=5):
-            import pm_watch
-            pm_watch.hook_seen(camp, "stop")
             decision = hook_decision(camp, payload, harness)
         if decision is None:
             _emit_hook_noop(harness)
@@ -3662,7 +3732,7 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
             sys.stderr.write(f"[{TOOL}] stop-hook noop write error: {write_exc}\n")
 
 
-def post_tool_hook(base: Path, executor: str) -> None:
+def post_tool_hook(base: Path, harness: str, executor: str) -> None:
     """After a tool call: add a due briefing to the running turn. Never exits non-zero."""
     try:
         payload = read_hook_payload()
@@ -3671,7 +3741,7 @@ def post_tool_hook(base: Path, executor: str) -> None:
         camp = Campaign(base, executor)
         with camp.lock(wait=5):
             import pm_watch
-            text = pm_watch.post_tool(camp, payload)
+            text = pm_watch.post_tool(camp, {**payload, "harness": harness})
         if text:
             out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
@@ -3799,7 +3869,9 @@ def build_parser() -> argparse.ArgumentParser:
          arg("--briefing-every-minutes", type=float, default=None))
     leaf(branch("briefing"), "set", cmd_briefing_set, arg("--every-minutes", type=float, default=None),
          arg("--on-phase", choices=("true", "false"), default=None), arg("--ref", required=True))
-    leaf(branch("policy"), "set", cmd_policy_set, arg("--cell-changes", choices=("ask", "auto"), required=True),
+    leaf(branch("policy"), "set", cmd_policy_set, arg("--cell-changes", choices=("ask", "auto"), default=None),
+         arg("--worker-permission", default=None, choices=("read-only", "workspace-write", "danger-full-access",
+                                                           "default", "acceptEdits", "auto", "bypassPermissions")),
          arg("--ref", required=True))
     approval = branch("approval")
     leaf(approval, "add", cmd_approval_add, arg("--kinds", required=True),
@@ -3896,7 +3968,7 @@ def main(argv: list[str] | None = None) -> int:
         stop_hook(base, args.harness, executor)
         return 0
     if args.command == "post-tool-hook":
-        post_tool_hook(base, executor)
+        post_tool_hook(base, args.harness, executor)
         return 0
     if args.command == "init":
         try:

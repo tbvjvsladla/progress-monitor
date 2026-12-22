@@ -12,6 +12,7 @@ growth and what an agent says are not progress.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import fcntl
 import json
@@ -41,16 +42,36 @@ HOOK_FRESH_HOURS = 24
 ARTIFACT_EXCLUDED = ("cell.md", "journey.jsonl", "monitor.json", "briefing.md")
 QUIET_STATES = ("waiting-live", "user-stopped", "waiting-human", "complete")
 BRIEF_EVENTS = ("phase-close", "gate", "final")
-PERMISSIONS = {"codex": ("read-only", "workspace-write"), "claude": ("default", "acceptEdits", "auto"), "agy": ()}
-TRANSIENT_RE = re.compile(r"usage limit|rate.?limit|\b429\b|quota|capacity|overloaded|\b529\b|\b503\b|"
-                          r"connection|network|timed out|ECONN", re.IGNORECASE)
-AUTH_RE = re.compile(r"\b401\b|\b403\b|authenticat|unauthorized|not logged in|invalid api key", re.IGNORECASE)
+TRY_LIMIT = 3
+PERMISSIONS = {"codex": ("read-only", "workspace-write", "danger-full-access"),
+               "claude": ("default", "acceptEdits", "auto", "bypassPermissions"), "agy": ()}
+WIDE_PERMISSIONS = ("danger-full-access", "bypassPermissions")
+# Executor failures a harness names in its terminal error event: by code first, else by the start of its message.
+CODEX_CODES = {"usage_limit_exceeded": "transient", "server_overloaded": "transient",
+               "http_connection_failed": "transient", "response_stream_connection_failed": "transient",
+               "unauthorized": "auth"}
+CLAUDE_CODES = {"rate_limit": "transient", "server_error": "transient", "overloaded": "transient",
+                "authentication_failed": "auth"}
+STATUS_KINDS = {401: "auth", 403: "auth", 408: "transient", 429: "transient", 500: "transient", 502: "transient",
+                503: "transient", 504: "transient", 529: "transient"}
+CODEX_MESSAGES = (
+    ("transient", re.compile(r"(You[\u2019']ve hit your usage limit|Selected model is at capacity|"
+                             r"We[\u2019']re currently experiencing high demand|stream disconnected before completion|"
+                             r"exceeded retry limit, last status: (429|5\d\d))")),
+    ("auth", re.compile(r"(unexpected status 40[13]|exceeded retry limit, last status: 40[13])")),
+)
+CLAUDE_MESSAGES = (
+    ("transient", re.compile(r"(Claude AI usage limit reached|You[\u2019']ve hit your|"
+                             r"API Error: (Connection error|Request timed out))")),
+    ("auth", re.compile(r"(Invalid API key|Not logged in)")),
+)
 EMPTY_STATE = {
     "tick": 0, "last_tick": None, "baseline": None, "floor": None, "signature": None, "seen": None,
     "progress_at": None, "strong_at": None, "changes": [], "had_work": False, "state": None, "reason": None,
     "bound": None, "paused": None, "message": None, "attempt": None, "worker": None, "writer": None,
     "ladder": {}, "executor": None, "waits": [], "listener": None, "transcript": None, "brief_at": None,
     "events_seen": None, "notified": {}, "stalled_since": None, "last_delivery": None, "tick_minutes": None,
+    "attempt_floor": None, "nudge": None, "notices": [], "resumed_interrupts": 0,
     "metrics": {"idle_seconds": 0.0, "stalls": 0, "recoveries": 0, "recovery_seconds": 0.0, "worker_runs": 0,
                 "worker_no_output": 0},
 }
@@ -102,29 +123,25 @@ def config(camp: pm.Campaign) -> dict:
     }
 
 
+@contextlib.contextmanager
+def editing(camp: pm.Campaign):
+    """Read, change and save the watch state under the campaign lock."""
+    with camp.lock():
+        state = load_state(camp)
+        yield state
+        save_state(camp, state)
+
+
+def drop_outbox(camp: pm.Campaign) -> None:
+    (camp.dir / OUTBOX_FILE).unlink(missing_ok=True)
+
+
 def seconds_between(earlier: str | None, later: str) -> float:
     start, end = pm.parse_time(earlier), pm.parse_time(later)
     return (end - start).total_seconds() if start and end else 0.0
 
 
 # Processes and session records
-
-def process_start(pid: int) -> str | None:
-    """The kernel's start time of a process, which tells a reused pid from the original one."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-    except (FileNotFoundError, ProcessLookupError):
-        return None
-    return text.rsplit(")", 1)[1].split()[19]
-
-
-def process_alive(record: dict | None) -> bool | None:
-    """True or False for a recorded process; None when no process was recorded."""
-    if not record or not record.get("pid"):
-        return None
-    start = process_start(record["pid"])
-    return start is not None and record.get("pid_start") in (None, start)
-
 
 def harness_process(harness: str) -> int | None:
     """The nearest ancestor of this process that is the harness program."""
@@ -156,6 +173,27 @@ def find_transcript(harness: str, session: str) -> str | None:
     return str(found[-1]) if found else None
 
 
+def user_text(harness: str, entry: dict) -> str | None:
+    """The text of an entry a person (or a queued message) put into the chat; None for everything else."""
+    if harness == "codex":
+        payload = entry.get("payload") or {}
+        item = payload.get("item") or {}
+        if entry.get("type") == "event_msg" and item.get("type") == "UserMessage":
+            return " ".join(str(part.get("text", "")) for part in item.get("content") or [])
+        if entry.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
+            text = " ".join(str(part.get("text", "")) for part in payload.get("content") or [])
+            return None if text.startswith(("<", "# AGENTS.md")) else text    # context the harness adds itself
+        return None
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+        return None
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text")
+    if not content or content.startswith("[Request interrupted"):
+        return None
+    return None if content.startswith("<") and not content.startswith("<command-") else content
+
+
 def record_kind(harness: str, entry: dict) -> tuple[str | None, str | None]:
     """(role of the entry, turn state it leaves the session in)."""
     if harness == "codex":
@@ -171,15 +209,18 @@ def record_kind(harness: str, entry: dict) -> tuple[str | None, str | None]:
             reason = (entry.get("message") or {}).get("stop_reason")
             return "agent", "idle" if reason in ("end_turn", "stop_sequence") else "open"
         if entry.get("type") == "user":
-            interrupted = "[Request interrupted by user" in json.dumps(entry.get("message"), ensure_ascii=False)
+            content = (entry.get("message") or {}).get("content")
+            texts = [content] if isinstance(content, str) else \
+                [p.get("text") for p in content or [] if isinstance(p, dict) and p.get("type") == "text"]
+            interrupted = any(str(t).startswith("[Request interrupted by user") for t in texts)
             return "input", "interrupted" if interrupted else "open"
         return "input", None
     return None, None
 
 
 def read_session(harness: str, path: str | None, tick: int | None) -> dict:
-    """What the session record shows: its size, the turn state and whether message `tick` was answered."""
-    found = {"size": None, "turn": "unknown", "delivered": False}
+    """What the session record shows: size, turn state, an unlifted interrupt and whether `tick` was answered."""
+    found = {"size": None, "turn": "unknown", "delivered": False, "stopped": False, "interrupts": 0}
     if not path or not Path(path).is_file():
         return found
     mark = f"[{MARK} #{tick}]" if tick is not None else None
@@ -193,8 +234,13 @@ def read_session(harness: str, path: str | None, tick: int | None) -> dict:
             if not isinstance(entry, dict):
                 continue
             role, turn = record_kind(harness, entry)
+            text = user_text(harness, entry) if harness in ("codex", "claude") else None
             if turn:
                 found["turn"] = turn
+            if turn == "interrupted":
+                found.update(stopped=True, interrupts=found["interrupts"] + 1)
+            elif text is not None and f"[{MARK} #" not in text:
+                found["stopped"] = False          # a person spoke after the interrupt
             if mark and role == "input" and mark in json.dumps(entry, ensure_ascii=False):
                 asked = True
             elif asked and role == "agent":
@@ -270,11 +316,11 @@ def strong_tokens(camp: pm.Campaign) -> list[str]:
 # Live work the campaign is waiting for
 
 def live_gates(camp: pm.Campaign, moment: str) -> list[str]:
-    """Running gates whose process is alive and inside the time limit of their checks."""
+    """Running gates whose process is not known to be dead and that are inside the time limit of their checks."""
     live = []
     for name in [g["group"] for g in camp.decl["groups"]] + [pm.FINAL]:
         gate = camp.gate(name)
-        if not gate.get("started") or gate.get("ended") or not pm.alive(gate.get("pid")):
+        if not gate.get("started") or gate.get("ended") or pm.record_alive(gate) is False or not gate.get("pid"):
             continue
         checks = camp.decl["final"]["checks"] if name == pm.FINAL else camp.group(name)["checks"]
         limit = sum(camp.check(c).get("timeout_s") or camp.budget("check_timeout_s") for c in checks)
@@ -284,21 +330,34 @@ def live_gates(camp: pm.Campaign, moment: str) -> list[str]:
 
 
 def unit_state(unit: str) -> str:
-    """"running", "ended" or "unknown" for a systemd user unit."""
+    """"running", "ended" or "unknown" (systemd could not be asked) for a systemd user unit."""
     if not shutil.which("systemctl"):
         return "unknown"
-    done = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True,
-                          timeout=CALL_TIMEOUT_S, check=False)
+    try:
+        done = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True,
+                              timeout=CALL_TIMEOUT_S, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"          # unknown is treated as running: nothing is started or released on it
     word = done.stdout.strip()
     if word in ("active", "activating", "reloading", "deactivating"):
         return "running"
     return "ended" if word in ("inactive", "failed", "unknown") else "unknown"
 
 
+def stop_unit(unit: str) -> str | None:
+    """Stop a unit this watcher started; an error text unless it is confirmed not running."""
+    try:
+        error = systemctl("stop", unit)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    state = unit_state(unit)
+    return None if state == "ended" else f"{unit} is {state} after stop: {error or 'no error reported'}"
+
+
 def wait_alive(wait: dict) -> bool:
     if wait.get("unit"):
         return unit_state(wait["unit"]) == "running"
-    return bool(process_alive(wait))
+    return pm.record_alive(wait) is not False
 
 
 def live_waits(state: dict, moment: str) -> list[dict]:
@@ -307,48 +366,92 @@ def live_waits(state: dict, moment: str) -> list[dict]:
 
 # Background workers
 
-def failure_kind(log: str) -> dict | None:
-    """An executor-side failure named by a structured error line of a worker's output."""
-    for line in reversed(log.splitlines()):
+def anchored(message: object, patterns: tuple) -> str | None:
+    return next((kind for kind, pattern in patterns if isinstance(message, str) and pattern.match(message)), None)
+
+
+def failure_kind(harness: str, log: str) -> dict | None:
+    """The executor-side failure named by the harness's terminal event; None when it names none."""
+    events = []
+    for line in log.splitlines():
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        is_error = entry.get("is_error") is True or str(entry.get("type", "")).endswith(("error", "failed"))
-        if not is_error:
-            continue
-        text = json.dumps(entry, ensure_ascii=False)
-        if AUTH_RE.search(text):
-            return {"kind": "auth", "detail": text[:300]}
-        if TRANSIENT_RE.search(text):
-            return {"kind": "transient", "detail": text[:300]}
-    return None
+            continue          # plain output between the events
+        if isinstance(entry, dict):
+            events.append(entry)
+    kind, detail = None, None
+    if harness == "codex":
+        last = next((e for e in reversed(events) if e.get("type") in ("turn.completed", "turn.failed", "error")), None)
+        if last and last["type"] != "turn.completed":
+            error = last.get("error") if isinstance(last.get("error"), dict) else last
+            detail = error.get("message")
+            code = error.get("codex_error_info")
+            kind = CODEX_CODES.get(code) if isinstance(code, str) else None
+            kind = kind or anchored(detail, CODEX_MESSAGES)
+    elif harness == "claude":
+        last = next((e for e in reversed(events) if e.get("type") == "result"), None)
+        if last and last.get("is_error") is True:
+            detail = last.get("result")
+            code = next((e["error"] for e in reversed(events)
+                         if e.get("type") == "assistant" and isinstance(e.get("error"), str)), None)
+            kind = STATUS_KINDS.get(last.get("api_error_status")) or CLAUDE_CODES.get(code) \
+                or anchored(detail, CLAUDE_MESSAGES)
+    return {"kind": kind, "detail": str(detail)[:300]} if kind else None
 
 
 def probe_worker(camp: pm.Campaign, worker: dict) -> dict:
     log = camp.dir / worker["log"]
     exit_file = camp.dir / worker["exit"]
     text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    never_started = False
     if exit_file.is_file():
         running, code = False, exit_file.read_text(encoding="utf-8").strip()
     else:
         running, code = unit_state(worker["unit"]) != "ended", None
-    failure = None if running or code == "0" else failure_kind(text)
-    return {"running": running, "exit": code, "log_size": len(text), "failure": failure, "tail": text[-600:]}
+        never_started = bool(worker.get("intent")) and not running and not log.is_file()
+    failure = None if running or code == "0" else failure_kind(worker["harness"], text)
+    return {"running": running, "exit": code, "log_size": len(text), "failure": failure, "tail": text[-600:],
+            "never_started": never_started}
+
+
+def worker_permission(camp: pm.Campaign, harness: str) -> str | None:
+    """What a worker of this harness may do. A wide value needs the recorded `policy set` of the person."""
+    recorded = next((e["worker_permission"] for e in reversed(camp.events())
+                     if e.get("event") == "policy-set" and e.get("worker_permission")), None)
+    if recorded in PERMISSIONS[harness]:
+        return recorded
+    chosen = ((camp.decl.get("watch") or {}).get("worker") or {}).get("permission")
+    if chosen:
+        if chosen not in PERMISSIONS[harness]:
+            raise pm.Usage(f"watch.worker.permission {chosen!r} is not one of {', '.join(PERMISSIONS[harness])}")
+        if chosen in WIDE_PERMISSIONS:
+            raise pm.Usage(f"watch.worker.permission {chosen!r} needs `policy set --worker-permission` with --ref")
+        return chosen
+    return "workspace-write" if harness == "codex" else None
+
+
+def writable_folders(camp: pm.Campaign) -> list[str]:
+    """What a sandboxed worker must be able to write besides its working folder, git metadata included."""
+    folders = [str(camp.base.resolve()), str(camp.root.resolve())]
+    for option in ("--git-dir", "--git-common-dir"):
+        code, path = pm.git(camp.root, "rev-parse", "--path-format=absolute", option)
+        if code == 0 and path:
+            folders.append(path)
+    return list(dict.fromkeys(folders))
 
 
 def worker_command(camp: pm.Campaign, harness: str, prompt: str) -> list[str]:
     chosen = (camp.decl.get("watch") or {}).get("worker") or {}
-    model, effort, permission = chosen.get("model"), chosen.get("effort"), chosen.get("permission")
-    if permission and permission not in PERMISSIONS[harness]:
-        raise pm.Usage(f"watch.worker.permission {permission!r} is not one of {', '.join(PERMISSIONS[harness])}")
+    model, effort = chosen.get("model"), chosen.get("effort")
+    permission = worker_permission(camp, harness)
     if harness == "codex":
         command = ["codex", "exec", "--json"]
         command += ["-m", model] if model else []
         command += ["-c", f"model_reasoning_effort={effort}"] if effort else []
-        command += ["--sandbox", permission] if permission else []
+        command += ["--sandbox", permission]
+        if permission == "workspace-write":
+            command += [word for folder in writable_folders(camp) for word in ("--add-dir", folder)]
         return [*command, prompt]
     command = [harness, "-p", prompt]
     command += ["--model", model] if model else []
@@ -405,7 +508,7 @@ def start_worker(camp: pm.Campaign, worker: dict) -> str | None:
     return None if done.returncode == 0 else f"systemd-run exit {done.returncode}: {done.stderr.strip()}"
 
 
-def notify(instance: Path, text: str) -> None:
+def notify(instance: Path, text: str) -> bool:
     """Tell the person: a Windows toast from WSL, else notify-send. The result goes to the ledger."""
     if shutil.which("powershell.exe"):
         quoted = text.replace("'", "''")
@@ -417,13 +520,20 @@ def notify(instance: Path, text: str) -> None:
         command = ["notify-send", "progress-monitor", text]
     else:
         ledger(instance, {"notify": text, "sent": False, "error": "no notifier"})
-        return
+        return False
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=CALL_TIMEOUT_S, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         ledger(instance, {"notify": text, "sent": False, "error": str(exc)})
-        return
+        return False
     ledger(instance, {"notify": text, "sent": done.returncode == 0})
+    return done.returncode == 0
+
+
+def note_notice(state: dict, text: str, sent: bool) -> None:
+    """Keep a notification that did not go out, so the next tick sends it again."""
+    others = [kept for kept in state["notices"] if kept != text]
+    state["notices"] = others if sent else [*others, text][-10:]
 
 
 # Snapshot and verdict
@@ -443,7 +553,7 @@ def gather(camp: pm.Campaign, state: dict, moment: str) -> dict:
     session = None
     if bound:
         session = read_session(bound["harness"], bound.get("transcript"), message["tick"] if message else None)
-        session.update(harness=bound["harness"], alive=process_alive(bound))
+        session.update(harness=bound["harness"], alive=pm.record_alive(bound))
     items = [{**{k: item.get(k) for k in ("kind", "text", "command", "cell", "phase", "group")},
               "identity": identity(item)} for item in pm.actionable(camp)]
     return {
@@ -456,7 +566,7 @@ def gather(camp: pm.Campaign, state: dict, moment: str) -> dict:
         "tokens": strong_tokens(camp),
         "brief_events": sum(1 for e in camp.events() if e.get("event") in BRIEF_EVENTS),
         "session": session,
-        "listener": bool(process_alive(state["listener"])),
+        "listener": bool(pm.record_alive(state["listener"])),
         "live": [f"gate {name}" for name in live_gates(camp, moment)]
         + [f"wait: {w['reason']}" for w in live_waits(state, moment)],
         "worker": probe_worker(camp, state["worker"]) if state["worker"] else None,
@@ -487,7 +597,9 @@ def compose(state: dict, snap: dict, tick: int, resume: bool) -> str:
         f"다음 일: {snap['items'][0]['text'] if snap['items'] else '없음'}",
         "지시: 변화가 없어도 위 상태를 채팅에 브리핑으로 남긴다. 상태 값을 바꿔 쓰지 않는다.",
     ]
-    if state["worker"]:
+    if state["state"] == "user-stopped":
+        lines.append("사용자가 멈춘 상태다. 현황만 보고한다. 캠페인 파일과 대상을 고치지 않고 어떤 일도 시작하지 않는다.")
+    elif state["worker"]:
         lines.append("백그라운드 작업자가 도는 중이다. 캠페인 파일과 대상을 고치지 말고 현황만 전한다.")
     elif resume:
         lines.append(f"그 뒤 `watch claim {tick}`을 부르고 성공했을 때만 다음 일을 이어 간다. 거절되면 고치지 않는다.")
@@ -498,14 +610,22 @@ def compose(state: dict, snap: dict, tick: int, resume: bool) -> str:
     return "\n".join(lines)
 
 
-def account_progress(state: dict, snap: dict) -> bool:
-    """Record new artifacts and the time since the last tick; returns whether anything is new."""
+def counted_seconds(state: dict, snap: dict) -> float:
+    """Seconds since the last tick that clocks may count; a gap (the machine slept) counts as none."""
+    elapsed = seconds_between(state["last_tick"], snap["now"])
+    return 0.0 if elapsed > 2 * snap["config"]["tick_s"] else elapsed
+
+
+def account_progress(state: dict, snap: dict) -> tuple[bool, bool]:
+    """Record new artifacts and idle time; returns (anything new, anything strong)."""
     moment = snap["now"]
     elapsed = seconds_between(state["last_tick"], moment)
     weak = [] if state["signature"] is None else [
         path for path, mark in snap["signature"].items() if state["signature"].get(path) != mark]
     seen = state["seen"]
     strong = [] if seen is None else [token for token in snap["tokens"] if token not in seen]
+    if state["had_work"] and not (weak or strong) and state["state"] not in QUIET_STATES:
+        state["metrics"]["idle_seconds"] += counted_seconds(state, snap)
     state["signature"] = snap["signature"]
     state["seen"] = sorted(set(seen or []) | set(snap["tokens"]))
     state["baseline"] = state["baseline"] or moment
@@ -515,6 +635,7 @@ def account_progress(state: dict, snap: dict) -> bool:
     if artifact:
         state["progress_at"] = moment
         state["changes"] = (state["changes"] + strong + [f"파일 {Path(path).name}" for path in weak])[-20:]
+        state["executor"] = state["nudge"] = None
         if state["stalled_since"]:
             state["metrics"]["recoveries"] += 1
             state["metrics"]["recovery_seconds"] += seconds_between(state["stalled_since"], moment)
@@ -523,9 +644,7 @@ def account_progress(state: dict, snap: dict) -> bool:
         state["strong_at"] = moment
     if elapsed > 2 * snap["config"]["tick_s"]:
         state["changes"] = [*state["changes"], f"점검 공백 {int(elapsed // 60)}분"][-20:]
-    if state["had_work"] and not artifact and state["state"] not in QUIET_STATES:
-        state["metrics"]["idle_seconds"] += elapsed
-    return artifact
+    return artifact, bool(strong)
 
 
 def settle_message(state: dict, snap: dict, actions: list) -> None:
@@ -535,7 +654,9 @@ def settle_message(state: dict, snap: dict, actions: list) -> None:
     age = seconds_between(message["created"], snap["now"])
     lost_after = max(3 * (snap["config"]["period_s"] or 0), 3600)
     if session and session["delivered"]:
-        state["last_delivery"] = {"tick": message["tick"], "utc": snap["now"], "channel": message["channel"]}
+        bound = state["bound"]
+        state["last_delivery"] = {"tick": message["tick"], "utc": snap["now"], "channel": message["channel"],
+                                  "harness": bound["harness"], "session": bound["session"]}
         actions.append({"type": "delivered", "tick": message["tick"], "channel": message["channel"]})
         state["message"] = None
     elif age >= lost_after or (message["channel"] != "queue" and (not session or session["alive"] is False)):
@@ -544,7 +665,7 @@ def settle_message(state: dict, snap: dict, actions: list) -> None:
 
 
 def ladder_entry(state: dict, key: str) -> dict:
-    return state["ladder"].setdefault(key, {"chat_failed": False, "noop": 0, "previous": None})
+    return state["ladder"].setdefault(key, {"chat_failed": False, "noop": 0, "tries": 0, "previous": None})
 
 
 def back_off(state: dict, moment: str, failure: dict, actions: list) -> None:
@@ -558,7 +679,7 @@ def back_off(state: dict, moment: str, failure: dict, actions: list) -> None:
         actions.append({"type": "notify", "text": f"실행자를 쓸 수 없다({failure['kind']}): {failure['detail'][:120]}"})
 
 
-def judge_attempt(state: dict, snap: dict, artifact: bool, actions: list) -> bool:
+def judge_attempt(state: dict, snap: dict, artifact: bool, strong: bool, actions: list) -> bool:
     """Close or keep the running resume attempt; True when work resumed after a request."""
     attempt, moment, limits = state["attempt"], snap["now"], snap["config"]
     session = snap["session"]
@@ -568,7 +689,8 @@ def judge_attempt(state: dict, snap: dict, artifact: bool, actions: list) -> boo
         period = limits["period_s"] or limits["stall_s"]
         gone = not session or session["alive"] is False or session["turn"] == "interrupted"
         if artifact:
-            state["ladder"].pop(attempt["identity"], None)
+            if strong:
+                state["ladder"].pop(attempt["identity"], None)
             state["attempt"] = None
             return True
         if gone or seconds_between(attempt["at"], moment) >= period:
@@ -578,11 +700,18 @@ def judge_attempt(state: dict, snap: dict, artifact: bool, actions: list) -> boo
     worker, probe = state["worker"], snap["worker"]
     if not worker:
         return False
+    if probe["never_started"]:
+        state["worker"] = state["attempt"] = None
+        state["metrics"]["worker_runs"] -= 1
+        back_off(state, moment, {"kind": "transient", "detail": f"{worker['unit']} never started"}, actions)
+        return False
+    worker["intent"] = False
     resumed = artifact and not worker["produced"]
     worker["produced"] = worker["produced"] or artifact
+    worker["strong"] = worker["strong"] or strong
     if worker["produced"]:
         state["attempt"] = None          # the request is answered; the worker keeps the campaign until it ends
-    elapsed = seconds_between(state["last_tick"], moment)
+    elapsed = counted_seconds(state, snap)
     if probe["running"]:
         if probe["log_size"] != worker["log_size"] or artifact:
             worker.update(log_size=probe["log_size"], silent_s=0.0)
@@ -590,13 +719,14 @@ def judge_attempt(state: dict, snap: dict, artifact: bool, actions: list) -> boo
             worker["silent_s"] += elapsed
         if not snap["live"]:
             worker["active_s"] += elapsed
-        if worker["active_s"] < limits["budget_s"] and worker["silent_s"] < limits["stall_s"]:
-            return resumed
-        actions.append({"type": "stop-worker", "unit": worker["unit"]})
-    state["worker"] = state["attempt"] = None
-    state["writer"] = None
+        over = worker["active_s"] >= limits["budget_s"] or worker["silent_s"] >= limits["stall_s"]
+        if over or worker["stopping"]:
+            worker["stopping"] = True        # it keeps the campaign until the unit is confirmed gone
+            actions.append({"type": "stop-worker", "unit": worker["unit"]})
+        return resumed
+    state["worker"] = state["attempt"] = state["writer"] = None
     key = worker["identity"]
-    if worker["produced"]:
+    if worker["strong"]:
         state["ladder"].pop(key, None)
         state["executor"] = None
     elif probe["failure"]:
@@ -605,11 +735,26 @@ def judge_attempt(state: dict, snap: dict, artifact: bool, actions: list) -> boo
         state["executor"] = None
         if any(item["identity"] == key for item in snap["items"]):
             entry = ladder_entry(state, key)
-            entry.update(chat_failed=True, noop=entry["noop"] + 1, previous=probe["tail"])
-            state["metrics"]["worker_no_output"] += 1
+            noop = 0 if worker["produced"] else entry["noop"] + 1
+            entry.update(chat_failed=True, noop=noop, tries=entry["tries"] + 1, previous=probe["tail"])
+            state["metrics"]["worker_no_output"] += 0 if worker["produced"] else 1
         else:
             state["ladder"].pop(key, None)
     return resumed
+
+
+def stopped_by_user(state: dict, session: dict | None) -> bool:
+    """An interrupt in a live chat that neither a person's later input nor `watch resume` has lifted."""
+    return bool(session) and session["alive"] is not False and session["stopped"] \
+        and session["interrupts"] > state["resumed_interrupts"]
+
+
+def quiet_since(state: dict, moment: str, progress: str | None, *floors: str | None) -> float:
+    anchor = progress or state["baseline"]
+    for floor in (state["floor"], *floors):
+        if floor and seconds_between(anchor, floor) > 0:
+            anchor = floor
+    return seconds_between(anchor, moment)
 
 
 def classify(state: dict, snap: dict, resumed: bool) -> tuple[str, str]:
@@ -620,6 +765,8 @@ def classify(state: dict, snap: dict, resumed: bool) -> tuple[str, str]:
     present = bool(session) and session["alive"] is not False
     if state["paused"]:
         return "user-stopped", f"watch pause: {state['paused']['reason']}"
+    if stopped_by_user(state, session):
+        return "user-stopped", "마지막 턴이 중단됐고 그 뒤 사용자의 입력이 없다"
     if executor and (executor["retry_at"] is None or seconds_between(moment, executor["retry_at"]) > 0):
         return "executor-down", f"{executor['kind']} 실패 {executor['failures']}회, 다음 시도 " \
                                 f"{executor['retry_at'] or '없음(사람이 고쳐야 한다)'}"
@@ -633,25 +780,32 @@ def classify(state: dict, snap: dict, resumed: bool) -> tuple[str, str]:
         return "resumed", "재개 요청 뒤에 새 산출물이 생겼다"
     if state["attempt"] or (state["worker"] and not state["worker"]["produced"]):
         return "resume-requested", "재개를 요청했고 새 산출물은 아직 없다"
-    if present and session["turn"] == "interrupted":
-        return "user-stopped", "마지막 턴이 중단됐다"
     silent = seconds_between((state["transcript"] or {}).get("grown_at"), moment)
     if present and session["turn"] == "open" and silent >= limits["stall_s"]:
         return "turn-silent", f"채팅의 턴이 열린 채 {stall_minutes}분 넘게 기록이 늘지 않았다"
-
-    def quiet_since(progress: str | None) -> float:
-        anchor = progress or state["baseline"]
-        if state["floor"] and seconds_between(anchor, state["floor"]) > 0:
-            anchor = state["floor"]
-        return seconds_between(anchor, moment)
-
-    if quiet_since(state["progress_at"]) >= limits["stall_s"]:
+    if quiet_since(state, moment, state["progress_at"]) >= limits["stall_s"]:
         return "stalled", f"{stall_minutes}분 넘게 새 산출물이 없다"
-    if quiet_since(state["strong_at"]) >= limits["budget_s"]:
+    if quiet_since(state, moment, state["strong_at"], state["attempt_floor"]) >= limits["budget_s"]:
         return "stalled", "단계 예산 동안 통과한 단계·검사·커밋이 없다"
     if state["progress_at"] and seconds_between(state["progress_at"], moment) < limits["stall_s"]:
         return "progressing", "정체 기준 안에 산출물이 바뀌었다"
     return "unproven", "아직 확인된 산출물이 없다"
+
+
+def watch_live_chat(state: dict, snap: dict, actions: list) -> None:
+    """A chat that keeps talking without artifacts is told once to change course, then the person is told."""
+    moment, limits, session = snap["now"], snap["config"], snap["session"]
+    if state["state"] in ("waiting-live", "user-stopped", "waiting-human", "complete"):
+        state["nudge"] = None
+        return
+    nudge = state["nudge"]
+    if nudge:
+        if not nudge["notified"] and seconds_between(nudge["since"], moment) >= limits["stall_s"]:
+            nudge["notified"] = True
+            actions.append({"type": "notify", "text": "채팅의 턴이 산출물 없이 계속 돈다. 채팅창을 확인한다"})
+    elif state["state"] == "stalled" and session and session["turn"] == "open" and session["alive"] is not False \
+            and quiet_since(state, moment, state["progress_at"]) >= limits["stall_s"]:
+        state["nudge"] = {"since": moment, "injected": None, "notified": False}
 
 
 def plan_resume(state: dict, snap: dict, tick: int, actions: list) -> bool:
@@ -659,9 +813,9 @@ def plan_resume(state: dict, snap: dict, tick: int, actions: list) -> bool:
     moment, session = snap["now"], snap["session"]
     for item in snap["items"]:
         entry = state["ladder"].get(item["identity"])
-        if entry and entry["noop"] >= NOOP_LIMIT and not entry.get("handed"):
+        if entry and (entry["noop"] >= NOOP_LIMIT or entry["tries"] >= TRY_LIMIT) and not entry.get("handed"):
             entry["handed"] = True
-            actions.append({"type": "hitl", "identity": item["identity"], "item": item})
+            actions.append({"type": "hitl", "identity": item["identity"], "item": item, "tries": entry["tries"]})
             actions.append({"type": "notify", "text": f"자동 재개를 멈췄다: {item['text']}"})
     retry_due = bool(state["executor"]) and state["state"] in ("stalled", "unproven", "progressing")
     busy = state["attempt"] or state["worker"] or state["writer"]
@@ -676,6 +830,7 @@ def plan_resume(state: dict, snap: dict, tick: int, actions: list) -> bool:
     channel = channel_of(state, snap)
     pending = state["message"] and state["message"]["channel"] == "queue"
     state["state"], state["reason"] = "resume-requested", "재개를 요청했고 새 산출물은 아직 없다"
+    state["attempt_floor"] = moment          # each attempt gets its own full budget window
     if channel and not entry["chat_failed"] and not pending:
         state["attempt"] = {"rung": "chat", "identity": key, "tick": tick, "at": moment}
         return True
@@ -689,7 +844,11 @@ def plan_resume(state: dict, snap: dict, tick: int, actions: list) -> bool:
 def plan_message(state: dict, snap: dict, tick: int, resume: bool, actions: list) -> None:
     moment, limits = snap["now"], snap["config"]
     channel = channel_of(state, snap)
+    report_only = state["state"] == "user-stopped"
     message = state["message"]
+    if message and report_only and not message["report_only"] and message["channel"] != "queue":
+        actions.append({"type": "message-dropped", "tick": message["tick"], "channel": message["channel"]})
+        state["message"] = message = None          # it told the chat to go on
     period = limits["period_s"]
     due = (period is not None and seconds_between(state["brief_at"] or state["baseline"], moment) >= period) \
         or (limits["on_phase"] and snap["brief_events"] > state["events_seen"])
@@ -703,21 +862,23 @@ def plan_message(state: dict, snap: dict, tick: int, resume: bool, actions: list
         resume = resume or message["kind"] == "resume"
     elif not (due or resume):
         return
-    kind = "resume" if resume else "brief"
-    text = compose(state, snap, tick, resume)
+    kind = "resume" if resume and not report_only else "brief"
+    text = compose(state, snap, tick, kind == "resume")
     state["message"] = {"tick": tick, "kind": kind, "channel": channel, "created": moment, "text": text,
-                        "status": "pending", "injected": None}
+                        "status": "pending", "injected": None, "report_only": report_only}
+    undo = {key: state[key] for key in ("brief_at", "events_seen", "changes")}
     state.update(brief_at=moment, events_seen=snap["brief_events"], changes=[])
-    actions.append({"type": channel, "tick": tick, "kind": kind, "text": text})
+    actions.append({"type": channel, "tick": tick, "kind": kind, "text": text, "undo": undo,
+                    "report_only": report_only})
 
 
 def decide(prior: dict, snap: dict) -> tuple[dict, list[dict]]:
     """The next watch state and the actions of one tick, from the prior state and a snapshot."""
     state = copy.deepcopy(prior)
     moment, session = snap["now"], snap["session"]
-    actions: list[dict] = []
+    actions: list[dict] = [{"type": "notify", "text": text} for text in state["notices"]]
     tick = state["tick"] + 1
-    artifact = account_progress(state, snap)
+    artifact, strong = account_progress(state, snap)
     if session and (state["transcript"] or {}).get("size") != session["size"]:
         state["transcript"] = {"size": session["size"], "grown_at": moment}
     settle_message(state, snap, actions)
@@ -728,21 +889,25 @@ def decide(prior: dict, snap: dict) -> tuple[dict, list[dict]]:
             and seconds_between(writer["since"], moment) >= snap["config"]["budget_s"]
         if gone or unseen:
             state["writer"] = None
-    resumed = judge_attempt(state, snap, artifact, actions)
+    resumed = judge_attempt(state, snap, artifact, strong, actions)
     known = {item["identity"] for item in snap["items"]}
     active = (state["attempt"] or state["worker"] or {}).get("identity")
     state["ladder"] = {k: v for k, v in state["ladder"].items() if k in known or k == active}
     state["state"], state["reason"] = classify(state, snap, resumed)
+    if state["state"] == "user-stopped" and state["attempt"] and state["attempt"]["rung"] == "chat":
+        state["attempt"] = None
     if state["state"] in ("waiting-live", "user-stopped", "waiting-human"):
         state["floor"] = moment
     if state["state"] == "stalled" and state["stalled_since"] is None:
         state["stalled_since"] = moment
         state["metrics"]["stalls"] += 1
+    watch_live_chat(state, snap, actions)
     resume = False
-    if not state["paused"] and state["state"] != "executor-down":
+    if state["state"] not in ("user-stopped", "executor-down"):
         resume = plan_resume(state, snap, tick, actions)
     if state["state"] in ("turn-silent", "user-stopped") and not state["paused"]:
-        mark = f"{state['state']}:{(state['transcript'] or {}).get('size')}"
+        seen = session["interrupts"] if state["state"] == "user-stopped" else (state["transcript"] or {}).get("size")
+        mark = f"{state['state']}:{seen}"
         if state["notified"].get("session") != mark:
             state["notified"]["session"] = mark
             actions.append({"type": "notify", "text": f"{state['state']}: {state['reason']}"})
@@ -761,7 +926,7 @@ def queue_message(camp: pm.Campaign, session: str, text: str) -> str | None:
     return None if done.returncode == 0 else f"codex queue exit {done.returncode}: {done.stderr.strip()}"
 
 
-def hand_over(camp: pm.Campaign, item: dict) -> str | None:
+def hand_over(camp: pm.Campaign, item: dict, tries: int) -> str | None:
     """Open the human decision for an item the workers could not move."""
     where = {"cell": None, "group": None, "final": False}
     if item["kind"] == "final":
@@ -770,7 +935,7 @@ def hand_over(camp: pm.Campaign, item: dict) -> str | None:
         where["group"] = item["group"]
     else:
         where["cell"] = item["cell"]
-    question = f"자동 재개 {NOOP_LIMIT}회가 새 산출물 없이 끝났다: {item['text']}. 어떻게 할 것인가?"
+    question = f"자동 재개 {tries}회가 강한 진척 없이 끝났다: {item['text']}. 어떻게 할 것인가?"
     try:
         pm.cmd_hitl_open(camp, argparse.Namespace(kind="hang", question=question, **where))
     except pm.Refused as exc:
@@ -783,80 +948,168 @@ def prepare_worker(camp: pm.Campaign, state: dict, action: dict) -> dict:
     harness = ((camp.decl.get("watch") or {}).get("worker") or {}).get("harness") or action["harness"]
     if harness not in HARNESSES:
         raise pm.Usage("watch.worker.harness must be set when no chat session is bound")
+    worker_permission(camp, harness)          # a refused permission must stop the launch before any record
     attempts = {}
     if item.get("phase"):
         data = camp.phase(item["cell"], item["phase"])
         attempts[item["phase"]] = data["attempt"]
     n = action["tick"]
-    state["metrics"]["worker_runs"] += 1
     return {"unit": f"pm-worker-{unit_slug(camp)}-{n}", "identity": action["identity"], "harness": harness,
             "log": f"logs/worker-{n}.log", "exit": f"logs/worker-{n}.exit", "started": state["last_tick"],
-            "active_s": 0.0, "silent_s": 0.0, "log_size": 0, "produced": False,
-            "prompt": worker_prompt(camp, item, action["previous"], attempts)}
+            "active_s": 0.0, "silent_s": 0.0, "log_size": 0, "produced": False, "strong": False, "stopping": False,
+            "intent": True, "prompt": worker_prompt(camp, item, action["previous"], attempts)}
 
 
-def launch(camp: pm.Campaign, state: dict, action: dict) -> str | None:
-    """Start the planned worker; on failure record it as an executor failure and tell the person once."""
-    kind = "transient"
-    try:
-        worker = prepare_worker(camp, state, action)
-        error = start_worker(camp, worker)
-    except pm.Usage as exc:
-        kind, error = "config", str(exc)
-    if not error:
-        worker.pop("prompt")
-        state["worker"] = worker
+def closed_meanwhile(camp: pm.Campaign, state: dict) -> bool:
+    """True when the campaign or the watcher was paused or closed since the tick decided. The lock is held."""
+    active = camp.base / "ACTIVE"
+    current = active.read_text(encoding="utf-8").strip() if active.is_file() else ""
+    return bool(state["paused"]) or current != camp.dir.name or skip_reason(camp) is not None
+
+
+def tell(camp: pm.Campaign, text: str) -> None:
+    sent = notify(camp.dir, text)
+    with editing(camp) as state:
+        note_notice(state, text, sent)
+
+
+def undo_message(state: dict, action: dict) -> None:
+    """A message that did not leave: give back what it consumed, and leave the chat rung for the worker."""
+    if state["message"] and state["message"]["tick"] == action["tick"]:
+        state["message"] = None
+        state.update(action["undo"])
+    attempt = state["attempt"]
+    if attempt and attempt["rung"] == "chat" and attempt["tick"] == action["tick"]:
+        ladder_entry(state, attempt["identity"])["chat_failed"] = True
+        state["attempt"] = None
+
+
+def send(camp: pm.Campaign, action: dict) -> str | None:
+    with camp.lock():
+        state = load_state(camp)
+        stale = closed_meanwhile(camp, state) and not action["report_only"]
+        if stale:
+            undo_message(state, action)
+            save_state(camp, state)
+            return None
+    if action["type"] == "queue":
+        error = queue_message(camp, state["bound"]["session"], action["text"])
+    else:
+        if action["type"] == "listen":
+            pm.write_json(camp.dir / OUTBOX_FILE, {"tick": action["tick"], "message": action["text"]})
         return None
-    state["attempt"] = None
-    notes: list[dict] = []
-    back_off(state, state["last_tick"], {"kind": kind, "detail": error}, notes)
-    for note in notes:
-        notify(camp.dir, note["text"])
+    with editing(camp) as state:
+        if error:
+            undo_message(state, action)
+        elif state["message"] and state["message"]["tick"] == action["tick"]:
+            state["message"]["status"] = "queued"
     return error
 
 
-def apply(camp: pm.Campaign, state: dict, actions: list[dict]) -> list[str]:
-    """Perform the actions of a tick; returns the errors. The caller saves the state again."""
-    errors = []
-    for action in actions:
-        kind = action["type"]
-        error = None
-        if kind == "queue":
-            error = queue_message(camp, state["bound"]["session"], action["text"])
-            if error:
-                state["message"] = None
-                if state["attempt"] and state["attempt"]["tick"] == action["tick"]:
-                    ladder_entry(state, state["attempt"]["identity"])["chat_failed"] = True
-                    state["attempt"] = None
+def launch(camp: pm.Campaign, action: dict) -> str | None:
+    """Record the intent, start the worker, record it; stop it again if the campaign closed meanwhile."""
+    with camp.lock():
+        state = load_state(camp)
+        if closed_meanwhile(camp, state):
+            state["attempt"] = None
+            save_state(camp, state)
+            return None
+        try:
+            worker = prepare_worker(camp, state, action)
+        except pm.Usage as exc:
+            worker, refused = None, str(exc)
+        else:
+            state["worker"] = {k: v for k, v in worker.items() if k != "prompt"}
+            state["metrics"]["worker_runs"] += 1
+            save_state(camp, state)
+    if worker is None:
+        return launch_failed(camp, "config", refused)
+    error = start_worker(camp, worker)          # a timeout here leaves the intent for the next tick to resolve
+    if error:
+        with editing(camp) as state:
+            state["worker"] = None
+            state["metrics"]["worker_runs"] -= 1
+        return launch_failed(camp, "transient", error)
+    with editing(camp) as state:
+        current = state["worker"]
+        if closed_meanwhile(camp, state):
+            error = stop_unit(worker["unit"])
+            if error:          # still running: keep it on record, so later ticks stop it and start nothing
+                record = current or {k: v for k, v in worker.items() if k != "prompt"}
+                state["worker"] = {**record, "intent": False, "stopping": True}
             else:
-                state["message"]["status"] = "queued"
-        elif kind == "listen":
-            pm.write_json(camp.dir / OUTBOX_FILE, {"tick": action["tick"], "message": action["text"]})
-        elif kind == "delivered":
-            with camp.lock():
-                event = camp.emit("brief", tick=action["tick"], channel=action["channel"])
-                monitor = camp.monitor()
-                monitor["last_brief_utc"] = event["utc"]
-                camp.save_monitor(monitor)
-        elif kind == "start-worker":
-            error = launch(camp, state, action)
-        elif kind == "stop-worker":
-            done = subprocess.run(["systemctl", "--user", "stop", action["unit"]], capture_output=True, text=True,
-                                  timeout=CALL_TIMEOUT_S, check=False)
-            error = None if done.returncode == 0 else f"systemctl stop: {done.stderr.strip()}"
-        elif kind == "hitl":
-            error = hand_over(camp, action["item"])
-            if error:
-                ladder_entry(state, action["identity"])["handed"] = False      # try again at the next tick
-        elif kind == "notify":
-            notify(camp.dir, action["text"])
+                state["worker"] = state["attempt"] = None
+        elif current and current["unit"] == worker["unit"]:
+            current["intent"] = False
+    return error
+
+
+def launch_failed(camp: pm.Campaign, kind: str, error: str) -> str:
+    """Record a worker that could not start as an executor failure and tell the person once."""
+    notes: list[dict] = []
+    with editing(camp) as state:
+        state["attempt"] = None
+        back_off(state, state["last_tick"], {"kind": kind, "detail": error}, notes)
+    for note in notes:
+        tell(camp, note["text"])
+    return error
+
+
+def perform(camp: pm.Campaign, action: dict) -> str | None:
+    kind = action["type"]
+    if kind in ("queue", "listen", "hook"):
+        return send(camp, action)
+    if kind == "start-worker":
+        return launch(camp, action)
+    if kind == "stop-worker":
+        error = stop_unit(action["unit"])
         if error:
-            errors.append(f"{kind}: {error}")
+            with camp.lock():
+                state = load_state(camp)
+                first = state["notified"].get("stop") != action["unit"]
+                state["notified"]["stop"] = action["unit"]
+                save_state(camp, state)
+            if first:
+                tell(camp, f"작업자를 멈추지 못했다: {action['unit']}")
+        return error
+    if kind == "delivered":
+        with camp.lock():
+            event = camp.emit("brief", tick=action["tick"], channel=action["channel"])
+            monitor = camp.monitor()
+            monitor["last_brief_utc"] = event["utc"]
+            camp.save_monitor(monitor)
+    elif kind == "message-dropped" and action["channel"] == "listen":
+        drop_outbox(camp)
+    elif kind == "hitl":
+        error = hand_over(camp, action["item"], action["tries"])
+        if error:
+            with editing(camp) as state:
+                ladder_entry(state, action["identity"])["handed"] = False      # try again at the next tick
+        return error
+    elif kind == "notify":
+        tell(camp, action["text"])
+    return None
+
+
+def apply(camp: pm.Campaign, actions: list[dict]) -> list[str]:
+    """Perform each action on its own, workers last; a failing one does not stop the others."""
+    errors = []
+    for action in sorted(actions, key=lambda a: a["type"] == "start-worker"):
+        try:
+            error = perform(camp, action)
+        except (OSError, subprocess.TimeoutExpired, pm.Usage, pm.Refused) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            if action["type"] == "queue":
+                with editing(camp) as state:
+                    undo_message(state, action)
+        if error:
+            errors.append(f"{action['type']}: {error}")
     return errors
 
 
 def tick_report(state: dict, actions: list[dict], dry_run: bool) -> dict:
-    shown = [{k: v for k, v in action.items() if k not in ("text", "item", "previous")} for action in actions]
+    hidden = ("text", "item", "previous", "undo")
+    shown = [{k: v for k, v in action.items() if k not in hidden} for action in actions]
     return {"ok": True, "tick": state["tick"], "dry_run": dry_run, "state": state["state"],
             "reason": state["reason"], "progress_at": state["progress_at"], "actions": shown}
 
@@ -889,9 +1142,7 @@ def run_tick(camp: pm.Campaign, dry_run: bool) -> dict:
             if dry_run:
                 return tick_report(state, actions, True)
             save_state(camp, state)
-        errors = apply(camp, state, actions)
-        with camp.lock():
-            merge_and_save(camp, state)
+        errors = apply(camp, actions)
         entry = {"tick": state["tick"], "state": state["state"], "reason": state["reason"],
                  "actions": [a["type"] for a in actions], "errors": errors}
         if gap > 2 * snap["config"]["tick_s"]:
@@ -903,23 +1154,12 @@ def run_tick(camp: pm.Campaign, dry_run: bool) -> dict:
         return report
 
 
-def merge_and_save(camp: pm.Campaign, state: dict) -> None:
-    """Save the tick's state while keeping what a claim, listener, wait or pause wrote meanwhile."""
-    current = load_state(camp)
-    for key in ("bound", "paused", "writer", "listener", "waits"):
-        state[key] = current[key]
-    message = current["message"]
-    if state["message"] and message and message["tick"] == state["message"]["tick"]:
-        state["message"]["injected"] = message["injected"]
-    save_state(camp, state)
-
-
 # Hooks
 
-def hook_seen(camp: pm.Campaign, name: str) -> None:
+def hook_seen(camp: pm.Campaign, name: str, harness: str, session: str) -> None:
     path = camp.dir / HOOK_EVIDENCE_FILE
     data = pm.read_json(path, {})
-    data[name] = pm.stamp()
+    data.setdefault(name, {})[f"{harness}:{session}"] = pm.stamp()
     pm.write_json(path, data)
 
 
@@ -935,43 +1175,56 @@ def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
     pid = harness_process(bound["harness"])
     fresh = {**bound, "transcript": transcript or bound.get("transcript")}
     if pid:
-        fresh.update(pid=pid, pid_start=process_start(pid))
+        fresh.update(pid=pid, pid_start=pm.process_start(pid), pid_ns=pm.pid_namespace())
     if fresh != bound:
         state["bound"] = fresh
         save_state(camp, state)
 
 
 def stop_hook_holds(camp: pm.Campaign) -> bool:
-    """True while the stop hook must stay quiet: a worker holds the campaign, or live work is awaited."""
+    """True while the stop hook must stay quiet: live work, a worker, or a person who stopped the chat."""
     moment = pm.stamp()
     if live_gates(camp, moment):
         return True
     if not watched(camp):
         return False
     state = load_state(camp)
-    working = bool(state["worker"]) and probe_worker(camp, state["worker"])["running"]
+    bound, worker = state["bound"], state["worker"]
+    session = None
+    if bound:
+        session = {**read_session(bound["harness"], bound.get("transcript"), None),
+                   "alive": pm.record_alive(bound)}
+    if state["paused"] or stopped_by_user(state, session):
+        return True
+    working = bool(worker) and (worker.get("intent") or probe_worker(camp, worker)["running"])
     return working or bool(live_waits(state, moment))
 
 
 def post_tool(camp: pm.Campaign, payload: dict) -> str | None:
-    """Text to add to a long turn: a due briefing, or that a worker is running."""
-    hook_seen(camp, "post_tool")
+    """Text to add to a long turn: a due briefing, a stall nudge, or that a worker is running."""
+    hook_seen(camp, "post_tool", payload["harness"], str(payload.get("session_id")))
     refresh_binding(camp, payload)
     if not watched(camp):
         return None
     state = load_state(camp)
-    bound, message, worker = state["bound"], state["message"], state["worker"]
+    bound, message, worker, nudge = state["bound"], state["message"], state["worker"], state["nudge"]
     if not bound or bound["session"] != str(payload.get("session_id")):
         return None
+    texts = []
     if message and message["channel"] == "hook" and not message["injected"]:
         message["injected"] = pm.stamp()
-        save_state(camp, state)
-        return message["text"]
+        texts.append(message["text"])
+    if nudge and not nudge["injected"]:
+        nudge["injected"] = pm.stamp()
+        texts.append("[progress-monitor] 산출물 없이 정체다. 지금 방법을 멈추고 다른 방법을 고른다. "
+                     "살아 있는 작업을 기다리는 중이면 `watch wait`로 등록한다.")
     if worker and state["notified"].get("worker") != worker["unit"]:
         state["notified"]["worker"] = worker["unit"]
-        save_state(camp, state)
-        return f"[progress-monitor] 백그라운드 작업자({worker['identity']})가 도는 중이다. 같은 항목을 고치지 않는다."
-    return None
+        texts.append(f"[progress-monitor] 백그라운드 작업자({worker['identity']})가 도는 중이다. 같은 항목을 고치지 않는다.")
+    if not texts:
+        return None
+    save_state(camp, state)
+    return "\n".join(texts)
 
 
 # Commands
@@ -982,11 +1235,14 @@ def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
         raise pm.Usage("watch bind needs --session (Codex: run it inside the session, which sets CODEX_THREAD_ID)")
     pid = args.pid or harness_process(args.harness)
     bound = {"harness": args.harness, "session": session, "transcript": find_transcript(args.harness, session),
-             "pid": pid, "pid_start": process_start(pid) if pid else None}
+             "pid": pid, "pid_start": pm.process_start(pid) if pid else None, "pid_ns": pm.pid_namespace(),
+             "since": pm.stamp()}
     with camp.lock():
         state = load_state(camp)
-        state.update(bound=bound, message=None, transcript=None, writer=None)
+        state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
+                     resumed_interrupts=0)
         save_state(camp, state)
+        drop_outbox(camp)
         monitor = camp.monitor()
         monitor["session"] = session
         camp.save_monitor(monitor)
@@ -1001,8 +1257,7 @@ def scheduled(base: Path, executor: str, args: argparse.Namespace) -> dict:
     if args.action == "alert":
         if not name or not pm.NAME.match(name) or not (base / name).is_dir():
             raise pm.Usage("watch alert: no campaign instance to report about")
-        notify(base / name, f"감시 점검이 실패했다: {name}")
-        return {"ok": True, "alerted": name}
+        return {"ok": notify(base / name, f"감시 점검이 실패했다: {name}"), "alerted": name}
     if not current or name != current:
         return {"ok": True, "skipped": "inactive"}
     return run_tick(pm.Campaign(base, executor), args.dry_run)
@@ -1014,11 +1269,12 @@ def on_pause(camp: pm.Campaign) -> None:
         return
     state = load_state(camp)
     if state["worker"]:
-        error = systemctl("stop", state["worker"]["unit"])
+        error = stop_unit(state["worker"]["unit"])
         if error:
             raise pm.Refused("worker-not-stopped", error=error)
-    state.update(worker=None, attempt=None, writer=None, message=None)
+    state.update(worker=None, attempt=None, writer=None, message=None, nudge=None)
     save_state(camp, state)
+    drop_outbox(camp)
 
 
 def on_resume(camp: pm.Campaign) -> None:
@@ -1032,6 +1288,12 @@ def on_resume(camp: pm.Campaign) -> None:
 def cmd_claim(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
+        if state["paused"]:
+            raise pm.Refused("watch-paused", reason=state["paused"]["reason"])
+        bound = state["bound"]
+        if bound and stopped_by_user(state, {**read_session(bound["harness"], bound.get("transcript"), None),
+                                             "alive": pm.record_alive(bound)}):
+            raise pm.Refused("user-stopped", hint="a person's input or `watch resume` lifts it")
         if state["worker"]:
             raise pm.Refused("worker-running", unit=state["worker"]["unit"])
         attempt, limits = state["attempt"], config(camp)
@@ -1049,7 +1311,7 @@ def cmd_listen(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     pid = os.getpid()
     with camp.lock():
         state = load_state(camp)
-        state["listener"] = {"pid": pid, "pid_start": process_start(pid)}
+        state["listener"] = {"pid": pid, "pid_start": pm.process_start(pid), "pid_ns": pm.pid_namespace()}
         save_state(camp, state)
     outbox = camp.dir / OUTBOX_FILE
     pause = threading.Event()
@@ -1058,8 +1320,10 @@ def cmd_listen(camp: pm.Campaign, args: argparse.Namespace) -> dict:
         if outbox.is_file():
             with camp.lock():
                 data = pm.read_json(outbox)
+                message = load_state(camp)["message"]
                 outbox.unlink()
-            return {"ok": True, **data}
+            if message and message["channel"] == "listen" and message["tick"] == data["tick"]:
+                return {"ok": True, **data}
         closed = skip_reason(camp) if (camp.base / "ACTIVE").is_file() else "inactive"
         if closed or (args.timeout_s is not None and waited >= args.timeout_s):
             return {"ok": True, "message": None, "ended": closed or "timeout"}
@@ -1072,7 +1336,7 @@ def cmd_wait(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     if pm.parse_time(args.until) is None:
         raise pm.Usage("watch wait --until needs an ISO time with a time zone")
     entry = {"until": args.until, "reason": args.reason, "cell": args.cell, "unit": args.unit, "pid": args.pid,
-             "pid_start": process_start(args.pid) if args.pid else None}
+             "pid_start": pm.process_start(args.pid) if args.pid else None, "pid_ns": pm.pid_namespace()}
     if not wait_alive(entry) or seconds_between(pm.stamp(), args.until) <= 0:
         raise pm.Refused("wait-target-not-live", hint="the process or unit must be running and --until ahead")
     with camp.lock():
@@ -1086,7 +1350,12 @@ def cmd_pause_watch(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
         state["paused"] = {"reason": args.reason, "utc": pm.stamp()}
+        if state["message"] and state["message"]["channel"] != "queue":
+            state["message"] = None          # a queued one cannot be taken back; its claim is refused
+        state.update(attempt=None if state["attempt"] and state["attempt"]["rung"] == "chat" else state["attempt"],
+                     writer=None, nudge=None)
         save_state(camp, state)
+        drop_outbox(camp)
     ledger(camp.dir, {"watch": "paused", "reason": args.reason})
     return {"ok": True, "watch": "paused"}
 
@@ -1094,6 +1363,10 @@ def cmd_pause_watch(camp: pm.Campaign, args: argparse.Namespace) -> dict:
 def cmd_resume_watch(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
+        bound = state["bound"]
+        if bound:
+            session = read_session(bound["harness"], bound.get("transcript"), None)
+            state["resumed_interrupts"] = session["interrupts"]
         state.update(paused=None, executor=None, ladder={}, floor=pm.stamp())
         save_state(camp, state)
     ledger(camp.dir, {"watch": "resumed", "reason": args.reason})
@@ -1152,14 +1425,28 @@ def cron_line(camp: pm.Campaign) -> str:
     return f"*/{minutes} * * * * PM_PROJECT_ROOT={shlex.quote(str(pm.REPO))} {shlex.join(tick_command(camp, 'tick'))}"
 
 
+def permission_report(camp: pm.Campaign) -> dict:
+    bound = load_state(camp)["bound"]
+    harness = ((camp.decl.get("watch") or {}).get("worker") or {}).get("harness") \
+        or (bound["harness"] if bound else None)
+    if harness not in HARNESSES:
+        return {"worker_permission": None, "warning": "작업자의 하네스가 정해지지 않았다(watch bind 또는 watch.worker.harness)"}
+    value = worker_permission(camp, harness)
+    report = {"worker_permission": {"harness": harness, "value": value or "harness-default"}}
+    if value == "read-only" or (harness == "agy") or (harness == "claude" and value in (None, "default")):
+        report["warning"] = "이 권한으로는 작업자가 파일을 쓰지 못할 수 있다. `policy set --worker-permission`으로 정한다"
+    return report
+
+
 def cmd_install(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     if not shutil.which("systemctl"):
         return {"ok": True, "mode": "manual", "cron": cron_line(camp),
                 "note": "systemd가 없다. 이 줄을 crontab에 직접 더한다. 백그라운드 작업자는 뜨지 않는다."}
     folder, files = unit_folder(), unit_files(camp)
     timer = f"{unit_names(camp)}.timer"
+    permission = permission_report(camp)
     if not args.apply:
-        return {"ok": True, "mode": "dry-run", "folder": str(folder), "units": files}
+        return {"ok": True, "mode": "dry-run", "folder": str(folder), "units": files, **permission}
     if pm.campaign_state(camp.events()) != "open":
         raise pm.Refused("not-open")
     folder.mkdir(parents=True, exist_ok=True)
@@ -1171,7 +1458,7 @@ def cmd_install(camp: pm.Campaign, args: argparse.Namespace) -> dict:
             raise pm.Refused("install-failed", error=error)
     with camp.lock():
         save_state(camp, load_state(camp))
-    return {"ok": True, "mode": "apply", "folder": str(folder), "units": sorted(files)}
+    return {"ok": True, "mode": "apply", "folder": str(folder), "units": sorted(files), **permission}
 
 
 def cmd_uninstall(camp: pm.Campaign, args: argparse.Namespace) -> dict:
@@ -1202,16 +1489,18 @@ def doctor_checks(camp: pm.Campaign) -> dict:
     def judge(name: str, ok: bool, detail: str) -> None:
         found[name] = {"state": "ok" if ok else "unproven", "detail": detail}
 
-    for name, flag in (("stop_hook", "stop-hook"), ("post_tool_hook", "post-tool-hook")):
-        key = "stop" if name == "stop_hook" else "post_tool"
+    def of_this_binding(utc: str | None) -> bool:
+        return bool(utc) and bool(bound) and seconds_between(bound.get("since"), utc) >= 0
+
+    for name, flag, key in (("stop_hook", "stop-hook", "stop"), ("post_tool_hook", "post-tool-hook", "post_tool")):
         if name == "post_tool_hook" and harness == "agy":
             continue
         path = pm.REPO / pm.HOOK_FILES[harness] if harness else None
         installed = bool(path) and path.is_file() \
             and f"{flag} --harness {harness}" in path.read_text(encoding="utf-8")
-        last = fired.get(key)
-        fresh = bool(last) and seconds_between(last, moment) <= HOOK_FRESH_HOURS * 3600
-        judge(name, installed and fresh, f"file entry: {installed}, last fired: {last}")
+        last = (fired.get(key) or {}).get(f"{harness}:{bound['session']}") if bound else None
+        fresh = of_this_binding(last) and seconds_between(last, moment) <= HOOK_FRESH_HOURS * 3600
+        judge(name, installed and fresh, f"file entry: {installed}, last fired in this session: {last}")
     timer = f"{unit_names(camp)}.timer"
     active = (unit_folder() / timer).is_file() and unit_state(timer) == "running"
     judge("timer", active, timer)
@@ -1220,7 +1509,9 @@ def doctor_checks(camp: pm.Campaign) -> dict:
     record = bool(bound) and bool(bound.get("transcript")) and Path(bound["transcript"]).is_file()
     judge("session", record, f"bound: {bound['session'] if bound else None}")
     delivery = state["last_delivery"]
-    judge("delivery", bool(delivery), str(delivery))
+    proven = bool(delivery) and of_this_binding(delivery["utc"]) \
+        and (delivery.get("harness"), delivery.get("session")) == (harness, bound["session"])
+    judge("delivery", proven, str(delivery))
     return found
 
 
@@ -1245,10 +1536,12 @@ def status_block(camp: pm.Campaign) -> dict:
         "next_tick": pm.stamp(last + timedelta(seconds=interval)) if last else None,
         "progress_at": state["progress_at"], "worker": state["worker"],
         "resume": attempt["rung"] if attempt else None, "ladder": {
-            k: {"noop": v["noop"], "chat_failed": v["chat_failed"]} for k, v in state["ladder"].items()},
+            k: {"noop": v["noop"], "tries": v["tries"], "chat_failed": v["chat_failed"]}
+            for k, v in state["ladder"].items()},
         "message": {k: state["message"][k] for k in ("tick", "kind", "channel", "status")}
         if state["message"] else None,
         "last_delivery": state["last_delivery"], "paused": state["paused"], "executor": state["executor"],
+        "notices": state["notices"],
         "warnings": warnings,
     }
 
