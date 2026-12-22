@@ -1746,10 +1746,43 @@ class DeadWatcherAndPermissionTests(unittest.TestCase):
                 bound = chat.sb.watch()["bound"]
                 running = functools.partial(sys.modules["pm_watch"].running_subagents, alive=True, tracked={}, stall_s=1200)
                 with mock.patch.object(sys.modules["pm_watch"], "transcript_held", return_value=None):
-                    self.assertEqual(running({**bound, "reopened": None}, moment=chat.at(60))[0], ["kid1"])
+                    self.assertEqual(running({**bound, "opened": None}, moment=chat.at(60))[0], ["kid1"])
                     self.assertEqual(running(bound, moment=chat.at(60))[0], [])
                     chat.calls_tool("kid1", 61)          # the agent was resumed in the new window
                     self.assertEqual(running(bound, moment=chat.at(90))[0], ["kid1"])
+
+    def test_a_subagent_started_before_the_new_window_was_seen_counts(self):
+        chat = Delegating(self, "claude")
+        chat.tick(5)
+        chat.claim()
+        chat.launch("kid1")
+        chat.calls_tool("kid1", 22)          # the new window opened at 20 and no hook of it ran before 40
+        chat.at(40)
+        with mock.patch.object(sys.modules["pm_watch"], "harness_process", return_value=sleeper(self).pid), \
+                mock.patch.object(sys.modules["pm"], "process_age", return_value=20 * 60, create=True):
+            chat.sb.hook(SESSION, "claude", transcript_path=str(chat.record))
+        for minute in range(45, 90, 5):
+            chat.tick(minute)
+        self.assertEqual(chat.sb.workers(), [])
+
+    def test_a_dead_subagent_does_not_count_after_a_bind_without_a_process_number(self):
+        for known in (True, False):          # the session was bound in its old window, or never
+            with self.subTest(known=known):
+                chat = Delegating(self, "claude")
+                chat.tick(5)
+                chat.claim()
+                chat.launch("kid1")
+                chat.calls_tool("kid1", 6)
+                if not known:
+                    chat.sb.write(chat.sb.inst / "watch.json", {**chat.sb.watch(), "bound": None})
+                chat.at(30)
+                with mock.patch.object(sys.modules["pm_watch"], "harness_process", return_value=None):
+                    chat.sb.ok("watch", "bind", "--harness", "claude", "--session", SESSION)
+                with mock.patch.object(sys.modules["pm_watch"], "harness_process", return_value=sleeper(self).pid):
+                    chat.sb.hook(SESSION, "claude", transcript_path=str(chat.record))
+                for minute in range(35, 90, 5):
+                    chat.tick(minute)
+                self.assertTrue(chat.sb.workers())
 
     def test_a_reopened_window_reaches_a_worker(self):
         chat = Delegating(self, "claude")

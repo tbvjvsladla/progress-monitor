@@ -459,8 +459,8 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
 
     One whose record has not grown for `stall_s` no longer counts, unless a tool call of it has no result yet
     (`blocked`); none counts once the window is closed. A record not seen at this size is aged by its file time,
-    so a subagent nobody has tracked (the watcher is dead) ages too. A record last written before the window was
-    opened again belongs to a process that is gone.
+    so a subagent nobody has tracked (the watcher is dead) ages too. A record last written before the window
+    process started belongs to a process that is gone.
     """
     transcript = bound.get("transcript")
     if alive is False or not transcript or not Path(transcript).is_file():
@@ -476,7 +476,7 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
         info = record.stat() if record.is_file() else None
         size = info.st_size if info else 0
         written = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat() if info else moment
-        if bound.get("reopened") and seconds_between(written, bound["reopened"]) > 0:
+        if bound.get("opened") and seconds_between(written, bound["opened"]) > 0:
             continue
         known = tracked.get(name)
         if known and known["size"] == size:
@@ -1603,14 +1603,19 @@ def hook_seen(camp: pm.Campaign, name: str, harness: str, session: str) -> None:
     pm.write_json(path, data)
 
 
-def reopened_at(old: dict | None, fresh: dict) -> str | None:
-    """When the same session was first seen in another window process than before; None when it never was."""
-    if not old or old["session"] != fresh["session"]:
-        return None
-    known = old.get("pid_start") and fresh.get("pid_start") and old.get("pid_ns") == fresh.get("pid_ns")
-    if known and (old["pid"], old["pid_start"]) != (fresh["pid"], fresh["pid_start"]):
-        return pm.stamp()
-    return old.get("reopened")
+def window_opened(old: dict | None, fresh: dict) -> str | None:
+    """When the window process of the bound session started, worked out once per process so a clock change cannot move it.
+
+    Without a process number (a bind inside a sandbox) the time of the window known before stays.
+    """
+    if old and old["session"] != fresh["session"]:
+        old = None
+    process = ("pid", "pid_start", "pid_ns")
+    if not fresh.get("pid_start"):
+        return old.get("opened") if old else None
+    if old and old.get("opened") and all(old.get(key) == fresh[key] for key in process):
+        return old["opened"]
+    return pm.stamp(pm.now() - timedelta(seconds=pm.process_age(fresh["pid_start"])))
 
 
 def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
@@ -1626,7 +1631,7 @@ def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
     fresh = {**bound, "transcript": transcript or bound.get("transcript")}
     if pid:
         fresh.update(pid=pid, pid_start=pm.process_start(pid), pid_ns=pm.pid_namespace())
-        fresh["reopened"] = reopened_at(bound, fresh)
+        fresh["opened"] = window_opened(bound, fresh)
     if fresh != bound:
         state["bound"] = fresh
         save_state(camp, state)
@@ -1708,7 +1713,7 @@ def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
              "since": pm.stamp()}
     with camp.lock():
         state = load_state(camp)
-        bound["reopened"] = reopened_at(state["bound"], bound)
+        bound["opened"] = window_opened(state["bound"], bound)
         state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
                      resumed_interrupts=0, chat=None, dry=[], subagents={}, earlier=[])
         save_state(camp, state)

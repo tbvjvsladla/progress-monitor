@@ -197,6 +197,12 @@ def process_start(pid: int) -> str | None:
     return text.rsplit(")", 1)[1].split()[19]
 
 
+def process_age(started: str) -> float:
+    """Seconds since a process started, from the start time `process_start` gave."""
+    uptime = float((PROC / "uptime").read_text(encoding="utf-8").split()[0])
+    return max(0.0, uptime - int(started) / os.sysconf("SC_CLK_TCK"))
+
+
 def host_pid(pid: int, namespace: str) -> int | None:
     """This process's number for a pid recorded inside another namespace, or None when it cannot be found."""
     for folder in PROC.glob("[0-9]*"):
