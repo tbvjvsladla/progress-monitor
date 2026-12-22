@@ -49,7 +49,15 @@
   },
   "briefing": {
     "on_phase": true,
-    "every_hours": null
+    "every_hours": null,
+    "every_minutes": null
+  },
+  "watch": {
+    "stall_minutes": 20,
+    "artifacts": []
+  },
+  "decisions": {
+    "cell_changes": "ask"
   },
   "checks": [
     {
