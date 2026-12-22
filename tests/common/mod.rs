@@ -8,12 +8,16 @@
 //! expected in any one crate.
 #![allow(dead_code)]
 
+pub mod chat;
+pub mod watch;
+
 use std::cell::RefCell;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -143,6 +147,8 @@ pub struct Sandbox {
     pub inst: PathBuf,
     /// Extra variables given to each `pm` call after the `PM_*` removal.
     env: RefCell<Vec<(String, String)>>,
+    /// The window whose children the `pm` calls are; without one they are children of the test.
+    window: RefCell<Option<Rc<Window>>>,
 }
 
 impl Drop for Sandbox {
@@ -164,6 +170,7 @@ impl Sandbox {
             inst: tmp.join("campaigns").join("camp"),
             tmp,
             env: RefCell::new(Vec::new()),
+            window: RefCell::new(None),
         };
         fs::create_dir(&sb.target).unwrap();
         sb.git(&["init", "-q", "."]);
@@ -185,6 +192,16 @@ impl Sandbox {
         let mut env = self.env.borrow_mut();
         env.retain(|(k, _)| k != key);
         env.push((key.to_string(), value.to_string()));
+    }
+
+    /// Take a variable of [`Self::set_env`] back.
+    pub fn unset_env(&self, key: &str) {
+        self.env.borrow_mut().retain(|(k, _)| k != key);
+    }
+
+    /// Run the following `pm` calls as children of this window.
+    pub fn enter(&self, window: Rc<Window>) {
+        *self.window.borrow_mut() = Some(window);
     }
 
     // -- target
@@ -321,12 +338,29 @@ impl Sandbox {
 
     // -- executor
     pub fn pm_stdin(&self, args: &[&str], stdin: &str) -> (i32, Option<Value>) {
+        let base = s(&self.base);
+        let mut words = vec!["--campaigns", base.as_str(), "--executor", "test"];
+        words.extend_from_slice(args);
+        let (code, text) = match &*self.window.borrow() {
+            Some(window) => window.run(&words, &self.env.borrow(), stdin),
+            None => self.spawn_pm(&words, stdin),
+        };
+        let data = if text.trim().is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("{args:?}: stdout is not JSON ({e}): {text}")),
+            )
+        };
+        (code, data)
+    }
+
+    /// `pm` as a child of the test: its exit code and stdout.
+    fn spawn_pm(&self, words: &[&str], stdin: &str) -> (i32, String) {
         let mut command = clean_command(PM);
         command
-            .arg("--campaigns")
-            .arg(&self.base)
-            .args(["--executor", "test"])
-            .args(args)
+            .args(words)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -342,17 +376,9 @@ impl Sandbox {
         let code = done
             .status
             .code()
-            .unwrap_or_else(|| panic!("{args:?}: pm ended by a signal"));
+            .unwrap_or_else(|| panic!("{words:?}: pm ended by a signal"));
         let text = String::from_utf8(done.stdout).expect("pm stdout is UTF-8");
-        let data = if text.trim().is_empty() {
-            None
-        } else {
-            Some(
-                serde_json::from_str(&text)
-                    .unwrap_or_else(|e| panic!("{args:?}: stdout is not JSON ({e}): {text}")),
-            )
-        };
-        (code, data)
+        (code, text)
     }
 
     pub fn pm(&self, args: &[&str]) -> (i32, Option<Value>) {
@@ -661,22 +687,51 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A `sleep 60` child, killed and waited for when dropped: a live process another
-/// executor could be running a gate in.
+/// A `sleep 600` child, killed and waited for when dropped: a live process another
+/// executor could be running a gate in, or a window that keeps files open.
 pub struct Sleeper(Child);
 
 impl Sleeper {
     pub fn start() -> Self {
         Sleeper(
             Command::new("sleep")
-                .arg("60")
+                .arg("600")
                 .spawn()
                 .expect("spawn sleep"),
         )
     }
 
+    /// A sleeper that has these files open when this returns.
+    pub fn holding(paths: &[&Path]) -> Self {
+        let opened: String = (0..paths.len())
+            .map(|i| format!(" {}<\"${}\"", i + 3, i + 1))
+            .collect();
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "exec{opened}; echo ready; exec sleep 600 >/dev/null"
+            ))
+            .arg("sh")
+            .args(paths)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn sleep");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n", "open {paths:?}");
+        Sleeper(child)
+    }
+
     pub fn pid(&self) -> u32 {
         self.0.id()
+    }
+
+    /// End the process now; nothing happens when it has ended.
+    pub fn stop(&mut self) {
+        self.0.kill().expect("kill the sleeper");
+        self.0.wait().expect("wait for the sleeper");
     }
 }
 
@@ -684,6 +739,90 @@ impl Drop for Sleeper {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// `text` as one word of a shell command.
+pub fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// A shell script called `name` that runs `pm` calls as its children. A hook looks for its
+/// harness among its ancestors: this process has no ancestor but the system's, so the hook
+/// finds this window (when `name` is a harness) or nothing, never the harness that runs the tests.
+pub struct Window {
+    pid: u32,
+    folder: PathBuf,
+    jobs: RefCell<ChildStdin>,
+    codes: RefCell<BufReader<ChildStdout>>,
+}
+
+impl Window {
+    /// `folder` gets the script and the input and output of each call.
+    pub fn open(folder: &Path, name: &str) -> Rc<Self> {
+        let folder = folder.join(format!("window-{}", COUNTER.fetch_add(1, Ordering::SeqCst)));
+        fs::create_dir_all(&folder).unwrap();
+        let script = folder.join(name);
+        fs::write(
+            &script,
+            "echo $$\nwhile read -r job; do sh \"$job\" </dev/null; echo $?; done\n",
+        )
+        .unwrap();
+        let mut starter = clean_command("sh")
+            .args(["-c", "exec 3<&0; sh \"$1\" <&3 3<&- &", "sh"])
+            .arg(&script)
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn the window");
+        let jobs = starter.stdin.take().unwrap();
+        let mut codes = BufReader::new(starter.stdout.take().unwrap());
+        assert!(starter.wait().unwrap().success());
+        let mut line = String::new();
+        codes.read_line(&mut line).unwrap();
+        Rc::new(Window {
+            pid: line.trim().parse().expect("the pid of the window"),
+            folder,
+            jobs: RefCell::new(jobs),
+            codes: RefCell::new(codes),
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    fn run(&self, words: &[&str], env: &[(String, String)], stdin: &str) -> (i32, String) {
+        let (job, input, output) = (
+            self.folder.join("job"),
+            self.folder.join("in"),
+            self.folder.join("out"),
+        );
+        let mut text: String = env
+            .iter()
+            .map(|(key, value)| format!("export {key}={}\n", quoted(value)))
+            .collect();
+        text += &format!("exec {}", quoted(PM));
+        for word in words {
+            text += &format!(" {}", quoted(word));
+        }
+        text += &format!(
+            " <{} >{} 2>/dev/null\n",
+            quoted(&s(&input)),
+            quoted(&s(&output))
+        );
+        fs::write(&input, stdin).unwrap();
+        fs::write(&job, text).unwrap();
+        writeln!(self.jobs.borrow_mut(), "{}", s(&job)).expect("the window is open");
+        let mut line = String::new();
+        self.codes.borrow_mut().read_line(&mut line).unwrap();
+        let code = line
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("{words:?}: the window gave no exit code ({e})"));
+        (code, fs::read_to_string(&output).unwrap())
     }
 }
 
