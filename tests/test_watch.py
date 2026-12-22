@@ -13,8 +13,10 @@ import fcntl
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1540,6 +1542,19 @@ class Delegating:
                                     "toolUseResult": {"status": "async_launched", "agentId": name}})
             self.line(self.child_path(name), {"type": "user", "timestamp": self.at(self.minute), "agentId": name})
             self.assistant("end_turn")
+        self.age(name)
+
+    def calls_tool(self, name: str, minute: float, result: bool = False) -> None:
+        """A tool call of the subagent, or its result."""
+        stamp = self.at(minute)
+        if self.harness == "codex":
+            kind = "custom_tool_call_output" if result else "custom_tool_call"
+            entry = {"type": "response_item", "payload": {"type": kind, "call_id": "c1"}}
+        else:
+            part = {"type": "tool_result", "tool_use_id": "c1"} if result else {"type": "tool_use", "id": "c1"}
+            entry = {"type": "user" if result else "assistant", "timestamp": stamp, "message": {"content": [part]}}
+        self.line(self.child_path(name), entry)
+        self.age(name)
 
     def hold(self, *paths: Path) -> None:
         handles = [path.open(encoding="utf-8") for path in paths]
@@ -1548,8 +1563,13 @@ class Delegating:
         for handle in handles:
             handle.close()
 
+    def age(self, name: str) -> None:
+        stamp = datetime.fromisoformat(os.environ["PM_NOW"]).timestamp()
+        os.utime(self.child_path(name), (stamp, stamp))
+
     def works(self, name: str, minute: float) -> None:
         self.line(self.child_path(name), {"type": "assistant", "timestamp": self.at(minute)})
+        self.age(name)
 
     def finishes(self, name: str, minute: float) -> None:
         if self.harness == "codex":
@@ -1659,6 +1679,115 @@ class SubagentTests(unittest.TestCase):
         self.assertFalse((sb.inst / "watch-hooks.json").exists())
 
 
+class DeadWatcherAndPermissionTests(unittest.TestCase):
+    def test_the_stop_hook_ages_a_subagent_no_tick_has_tracked(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                chat = Delegating(self, harness)
+                chat.tick(5)
+                chat.claim()
+                chat.launch("kid1")          # and no tick ever again
+                chat.at(10)
+                self.assertIsNone(chat.sb.hook(SESSION, harness))
+                for minute in (30, 120):
+                    chat.at(minute)
+                    self.assertIsNotNone(chat.sb.hook(SESSION, harness))
+
+    def test_a_subagent_waiting_for_permission_keeps_the_writer_and_tells_once(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                chat = Delegating(self, harness)
+                chat.tick(5)
+                chat.claim()
+                chat.launch("kid1")
+                chat.calls_tool("kid1", 6)
+                for minute in range(10, 62, 5):
+                    chat.tick(minute)
+                chat.calls_tool("kid1", 66, result=True)          # approved after an hour
+                chat.tick(70)
+                chat.tick(75)
+                self.assertEqual((chat.sb.workers(), len(chat.sb.alerts())), ([], 1))
+
+    def test_a_blocked_subagent_of_a_closed_or_ended_chat_does_not_count(self):
+        for case in ("closed", "ended"):
+            with self.subTest(case=case):
+                chat = Delegating(self, "claude")
+                chat.tick(5)
+                chat.claim()
+                chat.launch("kid1")
+                chat.calls_tool("kid1", 6)
+                if case == "closed":
+                    state = chat.sb.watch()
+                    state["bound"].update(pid=3999999, pid_start=None)
+                    chat.sb.write(chat.sb.inst / "watch.json", state)
+                else:
+                    chat.finishes("kid1", 7)
+                for minute in range(30, 80, 5):
+                    chat.tick(minute)
+                self.assertTrue(chat.sb.workers())
+
+    def test_an_ended_wait_from_another_namespace_is_over(self):
+        sb = Watch(self)
+        sb.tick(0)
+        state = sb.watch()
+        state["waits"] = [{"pid": 3999999, "pid_ns": "pid:[1]", "pid_start": "1", "unit": None, "cell": None,
+                           "reason": "build", "until": (sb.clock + timedelta(hours=8)).isoformat()}]
+        sb.write(sb.inst / "watch.json", state)
+        self.assertNotEqual(sb.tick(5)["state"], "waiting-live")
+
+    def test_a_running_wait_in_a_real_nested_namespace_is_found(self):
+        if not shutil.which("unshare"):
+            self.skipTest("unshare is not installed")
+        script = 'sleep 30 & echo "$! $(readlink /proc/self/ns/pid)"; wait'
+        outer = subprocess.Popen(["/usr/bin/unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc",
+                                  "--kill-child", "sh", "-c", script], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(outer.wait)
+        self.addCleanup(outer.kill)
+        self.addCleanup(outer.stdout.close)
+        line = outer.stdout.readline().split()
+        if len(line) != 2:
+            self.skipTest("this machine does not allow a nested pid namespace")
+        wait = {"pid": int(line[0]), "pid_ns": line[1], "pid_start": None, "unit": None}
+        module = sys.modules["pm_watch"]
+        self.assertTrue(module.wait_alive(wait))
+        outer.kill()
+        outer.wait()
+        for _ in range(50):
+            if not module.wait_alive(wait):
+                break
+            time.sleep(0.1)
+        self.assertFalse(module.wait_alive(wait))
+
+    def test_a_finished_campaign_keeps_its_last_tick_fresh(self):
+        sb = Watch(self, tick_minutes=5)
+        sb.tick(0)
+        state = sb.watch()
+        state.update(state="complete", message=None)
+        sb.write(sb.inst / "watch.json", state)
+        for name in ("a1", "a2", "b1"):
+            sb.finish(name)
+        for group in ("g-a", "g-b"):
+            sb.ok("gate", "run", group)
+        sb.ok("final", "run")
+        sb.at(60)
+        self.assertEqual(sb.ok("watch", "tick")["skipped"], "complete")
+        self.assertEqual(sb.ok("status")["watch"]["warnings"], [])
+
+    def test_a_late_answer_to_a_replaced_briefing_is_recorded(self):
+        chat = Delegating(self, "claude")
+        sb = chat.sb
+        sb.ok("briefing", "set", "--every-minutes", "10", "--ref", "c")
+        chat.tick(10)
+        first = sb.ok("watch", "listen", "--timeout-s", "0")
+        chat.tick(20)          # the next briefing replaces the one not answered yet
+        chat.line(chat.record, {"type": "user", "message": {"content": [{"type": "tool_result",
+                                                                         "content": first["message"]}]}})
+        chat.assistant("end_turn")
+        chat.tick(25)
+        self.assertIn(first["tick"], [e["tick"] for e in sb.events("brief")])
+
+
 class ListenTests(unittest.TestCase):
     def bound(self) -> Delegating:
         return Delegating(self, "claude")
@@ -1708,10 +1837,26 @@ class CellChangeRecordTests(unittest.TestCase):
         sb.ok("policy", "set", "--cell-changes", "ask", "--ref", "chat")
         sb.no("cell", "cancel", "a2", "--reason", "x")
         sb.ok("hitl", "answer", "h1", "--ref", "said no")
+        sb.no("cell", "cancel", "a2", "--reason", "x", "--ref", "asked again: yes")
+        sb.ok("hitl", "answer", "h2", "--ref", "asked again: yes", "--allow")
         sb.ok("cell", "cancel", "a2", "--reason", "x", "--ref", "asked again: yes")
         sb.ok("cell", "add", sb.spec("c9", "g-b"), "--ref", "said yes")
         refs = [e.get("ref") for e in sb.events("cell-cancel") + sb.events("cell-add")]
         self.assertEqual(refs, ["asked again: yes", "said yes"])
+
+    def test_after_a_no_only_the_ref_of_a_later_yes_counts(self):
+        sb = Watch(self)
+        sb.ok("policy", "set", "--cell-changes", "ask", "--ref", "chat")
+        cancel = ("cell", "cancel", "a2", "--reason", "x")
+        sb.no(*cancel)
+        sb.ok("hitl", "answer", "h1", "--ref", "said no")
+        for ref in ("said no ", "anything else"):
+            out = sb.no(*cancel, "--ref", ref)
+            self.assertEqual((out["refused"], out["hitl"]), ("cell-change-needs-user", "h2"))
+        self.assertEqual(len(sb.events("hitl")), 2)
+        sb.ok("hitl", "answer", "h2", "--ref", "said yes", "--allow")
+        sb.no(*cancel, "--ref", "said yes, honest")
+        sb.ok(*cancel, "--ref", " said yes ")
 
     def test_agy_is_not_told_to_set_a_policy_that_does_nothing(self):
         warning = Watch(self, worker="agy").ok("watch", "install")["warning"]
@@ -1791,8 +1936,6 @@ class DecisionTests(unittest.TestCase):
         sb.ok("cell", "add", sb.spec("c9", "g-b"), "--ref", "user said yes")
         self.assertEqual(sb.cell("c9")["origin"], "plan")
         sb.ok("hitl", "answer", "h2", "--ref", "user said no")
-        self.assertEqual(sb.no("cell", "cancel", "a2", "--reason", "x", "--ref", "user said no")["refused"],
-                         "cell-change-denied")
         self.assertEqual(sb.no("cell", "cancel", "a2", "--reason", "x")["refused"], "cell-change-denied")
 
     def test_approval_closed_kinds(self):

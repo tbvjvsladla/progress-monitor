@@ -22,7 +22,7 @@ import shlex
 import shutil
 import subprocess
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pm
@@ -79,7 +79,7 @@ EMPTY_STATE = {
     "bound": None, "paused": None, "message": None, "attempt": None, "worker": None, "writer": None,
     "ladder": {}, "executor": None, "waits": [], "listener": None, "transcript": None, "brief_at": None,
     "events_seen": None, "notified": {}, "stalled_since": None, "last_delivery": None, "tick_minutes": None,
-    "attempt_floor": None, "idle": None, "chat": None, "dry": [], "subagents": {}, "nudge": None, "notices": [], "resumed_interrupts": 0,
+    "attempt_floor": None, "idle": None, "chat": None, "dry": [], "subagents": {}, "earlier": [], "nudge": None, "notices": [], "resumed_interrupts": 0,
     "metrics": {"idle_seconds": 0.0, "stalls": 0, "recoveries": 0, "recovery_seconds": 0.0, "worker_runs": 0,
                 "worker_no_output": 0},
 }
@@ -226,13 +226,15 @@ def record_kind(harness: str, entry: dict) -> tuple[str | None, str | None]:
     return None, None
 
 
-def read_session(harness: str, path: str | None, tick: int | None) -> dict:
+def read_session(harness: str, path: str | None, tick: int | None, earlier: tuple = ()) -> dict:
     """What the session record shows: size, turn state, an unlifted interrupt and whether `tick` was answered."""
-    found = {"size": None, "turn": "unknown", "delivered": False, "stopped": False, "interrupts": 0, "inputs": 0}
+    found = {"size": None, "turn": "unknown", "delivered": False, "stopped": False, "interrupts": 0, "inputs": 0,
+             "answered": []}
     if not path or not Path(path).is_file():
         return found
     mark = f"[{MARK} #{tick}]" if tick is not None else None
     asked = False
+    waiting = {t: False for t in earlier}          # replaced messages: has each been read in the session
     with Path(path).open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
@@ -254,6 +256,11 @@ def read_session(harness: str, path: str | None, tick: int | None) -> dict:
                 asked = True
             elif asked and role == "agent":
                 found["delivered"] = True
+            for old, read in waiting.items():
+                if role == "input" and f"[{MARK} #{old}]" in json.dumps(entry, ensure_ascii=False):
+                    waiting[old] = True
+                elif read and role == "agent" and old not in found["answered"]:
+                    found["answered"].append(old)
     found["size"] = Path(path).stat().st_size
     return found
 
@@ -371,6 +378,39 @@ def claude_subagents(transcript: str) -> dict[str, Path]:
     return running
 
 
+def open_call(harness: str, record: Path) -> bool:
+    """True when the subagent's record has a tool call with no result yet, as while it waits for a permission."""
+    pending: set[str] = set()
+    if not record.is_file():
+        return False
+    with record.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue          # a line the harness has not finished writing
+            if harness == "codex":
+                payload = entry.get("payload") or {}
+                kind = str(payload.get("type"))
+                if kind == "task_started":
+                    pending.clear()          # calls of an earlier turn or of the forked parent
+                elif kind.endswith("_call"):
+                    pending.add(str(payload.get("call_id")))
+                elif kind.endswith("_call_output"):
+                    pending.discard(str(payload.get("call_id")))
+                continue
+            content = (entry.get("message") or {}).get("content")
+            if isinstance(content, str):
+                pending.clear()          # a new instruction: the agent was resumed
+                continue
+            for part in content or []:
+                if isinstance(part, dict) and part.get("type") == "tool_use":
+                    pending.add(str(part.get("id")))
+                elif isinstance(part, dict) and part.get("type") == "tool_result":
+                    pending.discard(str(part.get("tool_use_id")))
+    return bool(pending)
+
+
 def session_meta(path: Path) -> dict:
     """The `session_meta` of a Codex rollout, its first line."""
     if not path.is_file():
@@ -417,7 +457,9 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
                       stall_s: float) -> tuple[list[str], dict]:
     """The subagents that count as the chat working, and what to remember about their records.
 
-    One whose record has not grown for `stall_s` no longer counts; none counts once the window is closed.
+    One whose record has not grown for `stall_s` no longer counts, unless a tool call of it has no result yet
+    (`blocked`); none counts once the window is closed. A record not seen at this size is aged by its file time,
+    so a subagent nobody has tracked (the watcher is dead) ages too.
     """
     transcript = bound.get("transcript")
     if alive is False or not transcript or not Path(transcript).is_file():
@@ -430,11 +472,17 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
         return [], {}
     running, seen = [], {}
     for name, record in sorted(found.items()):
-        size = record.stat().st_size if record.is_file() else 0
+        info = record.stat() if record.is_file() else None
+        size = info.st_size if info else 0
         known = tracked.get(name)
-        grown_at = known["grown_at"] if known and known["size"] == size else moment
-        seen[name] = {"size": size, "grown_at": grown_at}
-        if seconds_between(grown_at, moment) < stall_s:
+        if known and known["size"] == size:
+            grown_at = known["grown_at"]
+        else:
+            grown_at = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat() if info else moment
+        quiet = seconds_between(grown_at, moment) >= stall_s
+        blocked = quiet and open_call(bound["harness"], record)
+        seen[name] = {"size": size, "grown_at": grown_at, "blocked": blocked}
+        if blocked or not quiet:
             running.append(name)
     return running, seen
 
@@ -557,7 +605,11 @@ def stop_unit(unit: str) -> str | None:
 def wait_alive(wait: dict) -> bool:
     if wait.get("unit"):
         return unit_state(wait["unit"]) == "running"
-    return pm.record_alive(wait) is not False
+    alive = pm.record_alive(wait)
+    if alive is not None:
+        return alive
+    # not found: ended, unless this process sits in a sandbox whose /proc cannot show other namespaces
+    return process_name(pm.PROC / "1").startswith(SANDBOX_INITS)
 
 
 def live_waits(state: dict, moment: str) -> list[dict]:
@@ -753,7 +805,8 @@ def gather(camp: pm.Campaign, state: dict, moment: str) -> dict:
     message = state["message"]
     session = None
     if bound:
-        session = read_session(bound["harness"], bound.get("transcript"), message["tick"] if message else None)
+        session = read_session(bound["harness"], bound.get("transcript"), message["tick"] if message else None,
+                               tuple(old["tick"] for old in state["earlier"]))
         session.update(harness=bound["harness"], alive=session_alive(bound))
     limits, tracked = config(camp), {}
     if session:
@@ -875,17 +928,25 @@ def account_progress(state: dict, snap: dict) -> tuple[bool, bool]:
     return artifact, bool(strong)
 
 
+def delivered(state: dict, snap: dict, message: dict, actions: list) -> None:
+    bound = state["bound"]
+    state["last_delivery"] = {"tick": message["tick"], "utc": snap["now"], "channel": message["channel"],
+                              "harness": bound["harness"], "session": bound["session"]}
+    actions.append({"type": "delivered", "tick": message["tick"], "channel": message["channel"]})
+
+
 def settle_message(state: dict, snap: dict, actions: list) -> None:
     message, session = state["message"], snap["session"]
+    answered = session["answered"] if session else []
+    for old in [m for m in state["earlier"] if m["tick"] in answered]:
+        delivered(state, snap, old, actions)
+        state["earlier"].remove(old)
     if not message:
         return
     age = seconds_between(message["created"], snap["now"])
     lost_after = max(3 * (snap["config"]["period_s"] or 0), 3600)
     if session and session["delivered"]:
-        bound = state["bound"]
-        state["last_delivery"] = {"tick": message["tick"], "utc": snap["now"], "channel": message["channel"],
-                                  "harness": bound["harness"], "session": bound["session"]}
-        actions.append({"type": "delivered", "tick": message["tick"], "channel": message["channel"]})
+        delivered(state, snap, message, actions)
         state["message"] = None
     elif age >= lost_after or (message["channel"] != "queue" and (not session or session["alive"] is False)):
         actions.append({"type": "message-dropped", "tick": message["tick"], "channel": message["channel"]})
@@ -1104,7 +1165,13 @@ def track_idle(state: dict, snap: dict) -> None:
 def watch_live_chat(state: dict, snap: dict, actions: list) -> None:
     """A chat that keeps talking without artifacts is told once to change course, then the person is told."""
     moment, limits, session = snap["now"], snap["config"], snap["session"]
-    if not chat_working(session) or state["state"] in ("waiting-live", "user-stopped", "waiting-human", "complete"):
+    blocked = [name for name, seen in state["subagents"].items() if seen["blocked"]]
+    told = state["notified"].get("blocked", [])
+    if set(blocked) - set(told):
+        state["notified"]["blocked"] = sorted({*told, *blocked})
+        actions.append({"type": "notify", "text": f"서브에이전트의 도구 호출이 {int(limits['stall_s'] // 60)}분 넘게 "
+                                                  "결과가 없다. 권한 확인을 기다리는지 채팅창을 확인한다"})
+    if blocked or not chat_working(session) or state["state"] in ("waiting-live", "user-stopped", "waiting-human", "complete"):
         state["nudge"] = None
         return
     nudge = state["nudge"]
@@ -1217,6 +1284,9 @@ def plan_message(state: dict, snap: dict, tick: int, resume: bool, actions: list
         return
     if nudged:
         nudge["injected"] = moment
+    old = state["message"]
+    if old and old["status"] == "handed":          # it may still be answered: keep looking for it
+        state["earlier"] = [*state["earlier"], {"tick": old["tick"], "channel": old["channel"]}][-5:]
     kind = "resume" if resume and not report_only else "brief"
     worker = bool(state["worker"]) or any(a["type"] == "start-worker" for a in actions)
     text = compose(state, snap, tick, kind == "resume", channel, worker)
@@ -1498,6 +1568,9 @@ def run_tick(camp: pm.Campaign, dry_run: bool) -> dict:
             moment = pm.stamp()
             prior = load_state(camp)
             if prior["state"] == "complete" and not prior["message"] and not pm.actionable(camp):
+                if not dry_run:          # a finished campaign is not a dead watcher
+                    prior["last_tick"] = moment
+                    save_state(camp, prior)
                 return {"ok": True, "skipped": "complete"}
             snap = gather(camp, prior, moment)
             gap = seconds_between(prior["last_tick"], moment)
@@ -1622,7 +1695,7 @@ def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
         state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
-                     resumed_interrupts=0, chat=None, dry=[], subagents={})
+                     resumed_interrupts=0, chat=None, dry=[], subagents={}, earlier=[])
         save_state(camp, state)
         drop_outbox(camp)
         monitor = camp.monitor()

@@ -1470,12 +1470,20 @@ def require_cell_decision(camp: Campaign, change: str, question: str, ref: str |
     if (camp.decl.get("decisions") or {}).get("cell_changes") != "ask":
         return
     asked = [h for h in camp.hitls() if h.get("kind") == "cell-change" and h.get("change") == change]
-    answer = asked[-1]["answer"] if asked else None
-    renewed = bool(ref and ref.strip()) and answer is not None and ref != answer.get("ref")
-    if answer is not None and answer.get("allow") is not True and not renewed:          # a new ref: asked again
-        raise Refused("cell-change-denied", change=change, hitl=asked[-1]["id"])
-    if ref and ref.strip():
+    given = (ref or "").strip()
+    last = asked[-1] if asked else None
+    answer = last["answer"] if last else None
+    denied = any(h["answer"] is not None and h["answer"].get("allow") is not True for h in asked)
+    if not denied and given:
         return
+    if denied:          # after a no, only the ref of a later yes counts
+        if answer is not None and answer.get("allow") is True and given == str(answer.get("ref")).strip():
+            return
+        if answer is not None and answer.get("allow") is not True and not given:
+            raise Refused("cell-change-denied", change=change, hitl=last["id"])
+        if answer is None or answer.get("allow") is True:
+            raise Refused("cell-change-needs-user", change=change, hitl=last["id"], actionable=public_actionable(camp),
+                          hint="repeat with the --ref of the person's --allow answer to this question")
     ident = camp.open_hitl("cell-change", question, change=change)
     raise Refused("cell-change-needs-user", change=change, hitl=ident, actionable=public_actionable(camp),
                   hint="ask the person, then repeat with --ref; go on with the other work meanwhile")
@@ -1567,8 +1575,6 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
         if created:
             fields["group_checks"] = created
         if approved:
-            fields["ref"] = args.ref
-        if args.ref:
             fields["ref"] = args.ref
         camp.emit("cell-add", **fields)
         reopened = reopen_gate(camp, group, f"member added: {name}")

@@ -79,7 +79,7 @@ watch doctor
 | Claude Code | `watch listen`(백그라운드 명령) | 도구 사용 후 훅 | 세션 기록 |
 | Antigravity CLI(agy) | `watch listen`(백그라운드 명령) | 없음 | 확인할 수 없다 |
 
-`watch listen`은 메시지가 생기면 출력하고 끝난다. 하네스가 그 결과를 새 턴으로 전달한다. 캠페인이 일시정지·종료됐거나 `--timeout-s`가 지나면 `message` 없이 끝난다. 살아 있는 `watch listen`이 없으면 그 채팅에는 통로가 없으므로, 정체하면 작업자를 띄운다. listen이 가져간 메시지는 `handed`다. 전달 확인은 아니며, 다음 브리핑 때가 되면 새 메시지를 보낸다.
+`watch listen`은 메시지가 생기면 출력하고 끝난다. 하네스가 그 결과를 새 턴으로 전달한다. 캠페인이 일시정지·종료됐거나 `--timeout-s`가 지나면 `message` 없이 끝난다. 살아 있는 `watch listen`이 없으면 그 채팅에는 통로가 없으므로, 정체하면 작업자를 띄운다. listen이 가져간 메시지는 `handed`다. 전달 확인은 아니며, 다음 브리핑 때가 되면 새 메시지를 보낸다. 앞 메시지에 늦게 답해도 그 전달은 기록한다.
 
 ## 긴 대기
 
@@ -90,7 +90,7 @@ watch wait --until <기한> --pid <번호> --reason <사유> --cell <cell>
 watch wait --until <기한> --unit <systemd 사용자 유닛> --reason <사유>
 ```
 
-대상이 살아 있지 않거나 기한이 지났으면 거절한다. 대기 중에는 `waiting-live`이며 종료 훅도 막지 않는다. 대기가 끝나거나 기한이 지나면 다시 판정한다.
+대상이 살아 있지 않거나 기한이 지났으면 거절한다. 샌드박스 안에서 `--pid`로 등록한 대기는 점검이 `/proc`에서 그 프로세스를 찾지 못하면 끝난 것으로 본다. 대기 중에는 `waiting-live`이며 종료 훅도 막지 않는다. 대기가 끝나거나 기한이 지나면 다시 판정한다.
 
 ## 재개 사다리
 
@@ -132,7 +132,8 @@ watch wait --until <기한> --unit <systemd 사용자 유닛> --reason <사유>
 | Codex | 이 세션에서 갈라진 rollout(`parent_thread_id`)의 턴이 열려 있다. 창이 열어 둔 rollout에서 찾고, 창을 볼 수 없으면 묶은 날부터의 날짜 폴더에서 찾는다 |
 | agy | 알 수 없다 |
 
-- 기록이 `stall_minutes` 동안 늘지 않은 서브에이전트는 세지 않는다. 권한 확인에서 멈춘 것도 여기에 든다. 그 뒤에는 작업자가 뜰 수 있다.
+- 기록이 `stall_minutes` 동안 늘지 않은 서브에이전트는 세지 않는다. 다만 **마지막 도구 호출에 결과가 없으면**(권한 확인 대기 등) 창이 열려 있는 한 계속 세고, `stall_minutes`가 지나면 사람에게 한 번 알린다. 작업자는 띄우지 않는다. 창이 닫혔거나 종료 알림이 오면 세지 않는다.
+- 점검이 아직 보지 못한 기록의 나이는 파일의 수정 시각으로 잰다. 감시기가 멈춰 있어도 종료 훅은 조용해진 서브에이전트를 세지 않는다.
 - 산출물 없이 기록만 늘면 살아 있는 채팅과 같이 방법을 바꾸라는 지시를 한 번 queue나 listen으로 보내고, `stall_minutes`가 더 지나면 사람에게 알린다. 산출물의 `stall_minutes`·`phase_minutes` 기준은 그대로다.
 - 서브에이전트 안에서 불린 훅(`agent_id`, 또는 Codex의 하위 rollout)은 채팅의 호출로 보지 않는다. 세션을 다시 묶지 않고, 브리핑을 받지 않고, 훅 흔적으로 남지 않는다.
 
@@ -174,7 +175,7 @@ approval revoke <id> --reason <사유>
 
 1. `--ref` 없이 부르면 `cell-change-needs-user`로 거절하고 결정(`cell-change`)을 연다. 사용자에게 묻고 다른 일을 계속한다.
 2. 승낙이면 `hitl answer <id> --ref <근거> --allow` 뒤에 같은 명령을 `--ref <근거>`와 함께 다시 부른다.
-3. 거절이면 `--allow` 없이 `hitl answer`를 부른다. 그 변경은 `cell-change-denied`로 남는다. 사용자가 나중에 허락하면 그 답이 적힌 **새** `--ref`로 다시 부른다. 거절 답의 `--ref`로는 안 된다.
+3. 거절이면 `--allow` 없이 `hitl answer`를 부른다. 그 변경은 `cell-change-denied`로 남는다. 거절 뒤에 `--ref`를 주어 다시 부르면 새 `cell-change` 질문이 열린다. 사용자가 그 질문에 허락하면(`hitl answer <id> --ref <근거> --allow`) **그 `--ref`로만** 된다(앞뒤 공백은 빼고 비교).
 
 더하고 뺀 `--ref`는 `journey.jsonl`의 `cell-add`, `cell-cancel` 사건에 남는다.
 
@@ -218,7 +219,7 @@ approval revoke <id> --reason <사유>
 
 - 컴퓨터나 WSL이 꺼지면 아무것도 돌지 않는다. 켜진 뒤의 첫 점검이 빈 구간을 적는다.
 - 감시기는 `/proc`와 systemd 사용자 유닛을 쓴다. Linux가 아닌 곳은 지원하지 않는다.
-- agy는 턴 상태와 서브에이전트를 알 수 없다. 전달 확인, `turn-silent`, "아무도 일하지 않는다" 판정이 없다. `watch claim`의 권한은 `stall_minutes` 동안 산출물이 없거나 창이 닫히면 풀리므로, 그보다 오래 산출물 없이 일하면 작업자와 겹칠 수 있다.
+- agy는 턴 상태와 서브에이전트를 알 수 없다. 전달 확인, `turn-silent`, "아무도 일하지 않는다" 판정이 없다. `watch claim`의 권한은 창이 열려 있어도 `stall_minutes`(기본 20분) 동안 산출물이 없으면 풀린다. 그보다 오래 산출물 없이 일하는 중이었다면 작업자와 겹쳐 쓰는 주체가 둘이 될 수 있다. 그런 일은 `stall_minutes`를 늘리거나 `watch wait`로 등록한다.
 - 서브에이전트 판정은 하네스의 기록 형식에 기댄다. 형식이 바뀌면 서브에이전트를 못 볼 수 있다.
 - Codex는 검토하지 않은 훅을 알림 없이 건너뛴다([hooks.md](hooks.md)). 타이머 경로는 훅 없이도 돈다.
 - 실제 시험은 아주 작은 cell로 했다. Codex는 queue와 훅, Claude Code와 agy는 `watch listen`으로 쉬는 채팅에 메시지가 들어가는 것을 확인했다. 몇 시간짜리 캠페인의 동작은 확인하지 않았다.
