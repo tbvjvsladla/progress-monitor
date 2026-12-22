@@ -29,11 +29,16 @@ campaigns/
    ├─ receipts/<검사 id>/<n>.json 검사를 실행할 때마다 하나. invalidated.json은 무효 표시.
    │                              verify 셀은 <n>.coverage.json(줄 커버리지 sidecar)을 함께 둘 수 있다
    ├─ receipts-index.jsonl        verify 항목 영수증의 결정론 색인(index rebuild로 재생성)
-   ├─ logs/            실행기가 받은 검사와 증명 명령의 출력
+   ├─ logs/            실행기가 받은 검사와 증명 명령의 출력, 작업자의 출력(worker-<n>.log, .exit)
    ├─ journey.jsonl    사건 기록 (추가만)
    ├─ evidence_pointers.json   근거의 위치
    ├─ briefing.md      최신 브리핑 하나 (고쳐 쓴다)
    ├─ monitor.json     종료 훅의 카운터
+   ├─ watch.json       감시기의 상태(감시를 켠 캠페인만)
+   ├─ watch.jsonl      점검·알림의 원장 (추가만)
+   ├─ watch-hooks.json 훅이 마지막으로 불린 시각
+   ├─ watch-outbox.json  `watch listen`이 가져갈 메시지
+   ├─ watch.lock       점검의 잠금
    └─ .lock            실행기의 잠금
 ```
 
@@ -46,6 +51,7 @@ campaigns/
 | `journey.jsonl` | 사건: 단계 전이, 검사, gate, 구조 변경, 검토, 사람에게 넘김, 정체 | 실행기가 줄을 추가한다. 기존 줄을 고치지 않는다 |
 | `evidence_pointers.json` | 원시 근거와 문서의 경로 | 메인 에이전트가 추가한다 |
 | `briefing.md` | 최신 브리핑 | 브리핑 작성자(새 맥락의 서브에이전트) |
+| `watch*` | 감시기의 상태, 원장, 전달할 메시지, 훅 흔적 | 실행기가 쓴다 |
 
 아래에서 `pm`은 실행기 `<스킬 폴더>/target/release/pm`, `lint`는 `<스킬 폴더>/target/release/check_campaign`다. 실행기는 안내 출력에 이 프로젝트의 실제 경로를 적는다. `ACTIVE`에는 활성 인스턴스의 이름 하나만 적는다. 없으면 활성 캠페인이 없는 것이다.
 
@@ -72,9 +78,10 @@ campaigns/
 3. `cells/_cell`을 cell마다 `cells/<cell>/`로 복사하고 `cells/_cell`을 지운다.
 4. 각 cell의 `cell.md`와 단계 파일을 채운다. 단계 파일에는 `cell`, `proof.check`, `proof.expect`를 미리 적는다.
 5. `ACTIVE`에 인스턴스 이름을 적는다.
-6. 사용자에게 브리핑 설정 두 가지를 묻는다: 단계가 전환될 때 브리핑을 받을지(기본 받음), 몇 시간마다 받을지(기본 없음).
-7. `pm open [--briefing-on-phase true|false] [--briefing-every-hours <수>]`를 부른다. 답이 없었으면 인자 없이 부른다.
+6. 사용자에게 브리핑 설정 두 가지를 묻는다: 단계가 전환될 때 브리핑을 받을지(기본 받음), 몇 분마다 받을지(기본 없음).
+7. `pm open [--briefing-on-phase true|false] [--briefing-every-minutes <분>]`를 부른다. 답이 없었으면 인자 없이 부른다.
 8. `lint campaigns/<camp-id>`가 통과하는지 확인한다.
+9. 감시를 켠다(`SKILL.md`의 「감시 켜기」).
 
 ## 채우는 규칙
 
@@ -104,7 +111,9 @@ campaigns/
 | `phases` | cell이 밟는 단계. 기본은 `prepare`, `change`다. 검증은 단계가 아니다 |
 | `review.round_cap` | 새 맥락 검토의 회차 상한. 기본 3. 3보다 크게 적으려면 plan에 사용자 승인을 남긴다 |
 | `budgets` | 상한(아래 표). plan에서 승인받은 값으로 적는다 |
-| `briefing` | `on_phase`(단계 전환 브리핑), `every_hours`(시간 단위, 없으면 `null`). `open`이 쓴다 |
+| `briefing` | `on_phase`(단계 전환 브리핑), `every_minutes`(분 단위), `every_hours`(시간 단위). 없으면 `null`. 둘 다 있으면 분이 이긴다. `open`과 `briefing set`이 쓴다 |
+| `watch` | 선택. `stall_minutes`(기본 20), `tick_minutes`, `artifacts`(진척으로 볼 경로), `worker`(`harness`, `model`, `effort`, `permission`). 뜻은 progress-monitor 스킬의 `references/watch.md` |
+| `decisions` | 선택. `cell_changes`(`ask`이면 cell 추가·취소에 사용자의 답이 필요하다. 없으면 `auto`), `worker_permission`. `policy set`이 쓴다 |
 | `checks[]` | 검사의 선언(아래) |
 | `groups[]` | 검증 묶음. `group`(이름), `checks`(gate에서 돌릴 검사의 id), 선택 `provides`(이 묶음에서 처음 갖춰지는 환경의 이름 목록. 예: 브랜치 내용, 실제 노드) |
 | `final.checks` | 캠페인을 닫기 전에 gate의 결과를 재사용하지 않고 돌릴 검사 |
@@ -145,7 +154,7 @@ campaigns/
 |---|---|
 | `type` | `build`(일반 구현·문서), `verify`(검증), `diagnose`(원인 조사), `measure`(성능·지표 측정). `type_enforced: true`이면 필수 |
 | `review` | `none`(검사만으로 닫는다), `user-request`(사용자가 독립 검토를 요청했다), `high-impact`(권한·데이터 손실·외부 변경처럼 영향이 크다), `judgment`(명령 하나로 정답을 가를 수 없다) |
-| `origin` | `plan`(캠페인을 열 때 있던 것), `auto`(수행 중에 만든 것) |
+| `origin` | `plan`(캠페인을 열 때 있던 것, 사용자의 답으로 더한 것. 뒤의 것은 `approved_ref`를 둔다), `auto`(수행 중에 스스로 만든 것) |
 | `parent` | 이 cell이 갈라져 나온 cell. 없으면 `null` |
 | `state` | `open`, `closed`, `cancelled`, `stopped`(사람에게 넘김), `waiting`(사람의 답을 기다림) |
 
@@ -168,6 +177,7 @@ campaigns/
 
 - `state`: `pending`, `passed`, `failed`, `waiting`.
 - `members`: 통과했을 때의 구성원.
+- 실행 중인 기록은 `pid`, `pid_ns`(pid 이름공간), `limit_s`(검사 시간 제한의 합)를 가진다. 끝나면 지운다.
 - `outcome`: `ran`(실행함), `forced`(강제로 다시 실행함), `error`(실행이 실패함), `reused`(같은 입력의 통과를 다시 씀), `covered`(넓은 검사의 통과로 덮임), `refused`(거절함). `covered`의 `via`는 덮은 영수증이다.
 
 ### 영수증
@@ -206,7 +216,7 @@ campaigns/
 | `check` | `check`, `outcome`, `scope`, `receipt`, `reason` |
 | `gate`, `final` | `group`(gate만), `state`, `checks`, `seconds` |
 | `gate-reopen` | `group`, `reason` |
-| `cell-add` ★ | `cell`, `group`, `parent`, `review`, `reason`, `type`(있으면), 묶음을 새로 만들었으면 `group_checks` |
+| `cell-add` ★ | `cell`, `group`, `parent`, `review`, `reason`, `type`(있으면), 묶음을 새로 만들었으면 `group_checks`, 사용자의 답으로 더했으면 `ref` |
 | `cell-type-set` | `cell`, `from`, `to`, `reason` |
 | `type-backfill` | `applied`(`[{"cell", "type"}]`), `review_candidates`(`[<cell>]`) |
 | `verify-plan` | `cell`, `n`, `source_commit`, `harness_commit`, `to_run`, `reused_all`, `plan` |
@@ -219,14 +229,18 @@ campaigns/
 | `cell-close` | `cell`. 사람이 받아들여 닫았으면 `accepted_ref`, `round`, `residual`도 둔다 |
 | `review-accept` | `cell`, `accepted_ref`, `round`, `residual`(받아들인 차단 지적) |
 | `review` | `cell`, `round`, `ran`, `blocking`, `non_blocking`, `clean` |
-| `hitl` | `id`, `kind`, `question`, 대상에 따라 `cell`·`group`·`final`·`check`·`cap` |
+| `hitl` | `id`, `kind`, `question`, 대상에 따라 `cell`·`group`·`final`·`check`·`cap`·`change` |
 | `hitl-answer` | `id`, `ref`, `allow` |
 | `invalidate` | `check`, `reason` |
 | `explore-open` | `id`, `cell`, `reason` |
 | `direction` | `id`(탐색을 했으면), `cell`, `selected`, `ref`, `note` |
 | `hang` | `item`, `count`, `directive`(`retry` 또는 `bypass`) |
 | `monitor-release` | `blocks` |
-| `brief` | `path` |
+| `brief` | `path`(파일 브리핑) 또는 `tick`, `channel`(전달을 확인한 감시 메시지) |
+| `briefing-set` | `briefing`, `ref` |
+| `policy-set` | `ref`, `cell_changes`·`worker_permission` 가운데 바꾼 것 |
+| `approval` | `id`, `kinds`, `cells`, `ref` |
+| `approval-revoke` | `id`, `reason` |
 
 그 밖의 사건(원인 판정, 선언의 수정 등)은 실행기의 `event` 명령으로 남긴다.
 
@@ -239,7 +253,7 @@ campaigns/
 
 2계층은 오래 걸리는 작업을 자율적으로 이어 가기 위한 것이다. 자세한 규칙은 progress-monitor 스킬에 있다.
 
-- 단계나 검토 회차마다 사람의 확인을 기다리지 않는다.
+- 단계나 검토 회차마다 사람의 확인을 기다리지 않는다. `decisions.cell_changes`가 `ask`이면 cell의 추가·취소는 사용자가 정한다.
 - 한 cell이 멈추면 그 cell과 같은 검증 묶음만 멈춘다. 다른 묶음의 cell을 계속한다.
 - 멈춘 cell과 사람을 기다리는 결정은 `journey.jsonl`에 사유와 함께 남고, 브리핑의 맨 위에 모아서 올린다.
 - 사용자 승인이 필요한 것은 프로젝트 규칙이 정한 것(최소한 목표·수용 기준·권한의 변경, 외부 발행, 파괴적 변경. `references/contract.md`), 검사 기준과 상한·검토 표시의 변경, 아래의 검토 상한이다.
@@ -378,6 +392,7 @@ lint --list-control          # 규칙별 자체검사 결과를 본다
 
 - 모든 묶음이 통과하거나 멈추거나 취소되면 마지막 전체 검증을 돌리고, 그 결과를 1계층 checklist에 통합 검증으로 적는다. 멈춘 cell과 gate에서 확인되지 않은 검사는 그 상태 그대로 적는다.
 - 일시정지한 캠페인은 먼저 재개(`pm resume <camp-id> --reason <사유>`)한 뒤 마지막 전체 검증을 돌리고 끝낸다.
+- 감시를 켠 캠페인은 `ACTIVE`를 지우기 전에 `pm watch uninstall --apply`로 타이머를 지운다.
 - 끝난 인스턴스는 로컬에 남긴다. `ACTIVE`만 지우거나 다음 인스턴스로 바꾼다.
 - 인스턴스와 `ACTIVE`는 Git이 추적하지 않게 두기를 권한다(`pm init`이 `.gitignore` 예시를 보여 준다). 추적하는 것은 이 문서와 `_template`뿐이다.
 
