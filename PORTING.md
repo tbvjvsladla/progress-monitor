@@ -599,7 +599,7 @@ Rust에만 있는 시험
 
 ## 1.5.0의 실행기 — 감시기(`watch`)와 사전 결정
 
-이 절은 `progress-monitor` 1.5.0(`ccc15df`)의 실행기 변경을 이 크레이트의 2.4.0(`a7053ae`)에 옮긴 기록이다. 위의 절은 그때까지의 기록이라 고치지 않는다. 버전, `SKILL.md`·`README.md`·`references/`, `PACKAGE_MANIFEST.json`은 문서·패키징 cell이 이어서 바꾼다. 새 외부 크레이트는 없다. 「의도한 변경」 1~8은 그대로 적용된다.
+이 절은 `progress-monitor` 1.5.0(`ccc15df`)의 실행기 변경을 이 크레이트의 2.4.0(`a7053ae`)에 옮긴 기록이다. 위의 절은 그때까지의 기록이라 고치지 않는다. 버전, `SKILL.md`·`README.md`·`references/`, `PACKAGE_MANIFEST.json`의 변경은 이 절의 「문서와 패키징」에 적는다. 새 외부 크레이트는 없다. 「의도한 변경」 1~8은 그대로 적용된다.
 
 ### 1.5.0 → Rust 대응
 
@@ -789,4 +789,5 @@ Rust에만 있는 시험
 
 - 판은 2.5.0이다. `SKILL.md`, `README.md`, `references/`의 여섯 문서는 원본의 1.4.0→1.5.0 변경을 이 판의 문서에 삼방 병합했고, `references/watch.md`는 새로 옮겼다. 원본과 다른 것은 실행 명령, 설치(`cargo build --release --locked`), 판, 폴더 구조뿐이다.
 - `tests/documented_commands.rs`는 문서에 적힌 명령, 옵션, 선택지를 `pm`이 받아들이는지 본다.
+- 위 「검사」 표는 문서와 패키징을 바꾸기 전의 결과다.
 - 대조 도구의 PATH에 `tar`와 `gzip`을 더했다. 위 표의 `PARITY-FAIL`은 그 전의 결과다. 더한 뒤에는 119 사례와 음성 대조 17건이 모두 맞아 `PARITY-PASS`다.
