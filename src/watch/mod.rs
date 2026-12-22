@@ -29,11 +29,6 @@ pub mod units;
 pub mod verdict;
 pub mod worker;
 
-#[cfg(test)]
-mod testkit;
-#[cfg(test)]
-mod tests;
-
 /// The harnesses a chat session can be bound with.
 pub const HARNESSES: [&str; 3] = ["codex", "claude", "agy"];
 /// Marks every message of the watcher, so that it is not taken for a person's input.

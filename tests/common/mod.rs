@@ -199,6 +199,13 @@ impl Sandbox {
         self.env.borrow_mut().retain(|(k, _)| k != key);
     }
 
+    /// Give this process the variables of the `pm` calls, for a test that calls the library itself.
+    pub fn export_env(&self) {
+        for (key, value) in self.env.borrow().iter() {
+            std::env::set_var(key, value);
+        }
+    }
+
     /// Run the following `pm` calls as children of this window.
     pub fn enter(&self, window: Rc<Window>) {
         *self.window.borrow_mut() = Some(window);
