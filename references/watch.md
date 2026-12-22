@@ -12,7 +12,8 @@
 
 ```text
 watch bind --harness codex                      # Codex 세션 안에서 부르면 CODEX_THREAD_ID를 쓴다
-watch bind --harness claude --session <세션 id>   # agy도 같은 꼴
+watch bind --harness claude                     # Claude Code 세션 안에서 부르면 CLAUDE_CODE_SESSION_ID를 쓴다
+watch bind --harness agy --session <conversationId>
 watch install                                   # 만들 유닛과 작업자 권한을 보인다
 watch install --apply                           # systemd 사용자 타이머를 만든다
 watch listen                                    # Claude Code·agy만. 백그라운드 명령으로 띄운다
@@ -20,7 +21,7 @@ watch doctor
 ```
 
 - 새 세션이 캠페인을 이어받으면 `watch bind`를 다시 한다.
-- 세션 id는 훅이 받는 `session_id`(agy는 `conversationId`)다. 종료 훅이 한 번 불린 뒤에는 `status`의 `monitor`에 보인다. Claude Code는 환경 변수 `CLAUDE_CODE_SESSION_ID`의 값이다. 명령에 변수를 그대로 넣으면 권한 확인이 뜨므로 값을 읽어 적는다.
+- 세션 id는 훅이 받는 `session_id`(agy는 `conversationId`)다. 종료 훅이 한 번 불린 뒤에는 `status`의 `monitor`에 보인다. 세션 밖에서 묶을 때는 `--session`에 값을 적는다. 명령에 변수를 그대로 넣으면 권한 확인이 뜬다.
 - `watch bind`를 하지 않고 타이머만 깔면 작업자의 하네스를 알 수 없다. `campaign.json`의 `watch.worker.harness`를 적거나 먼저 묶는다.
 - systemd가 없으면 `watch install`은 crontab 한 줄만 보인다. 그때는 백그라운드 작업자가 뜨지 않는다.
 - 브리핑 주기는 `open --briefing-every-minutes <분>`으로 정하고, 연 뒤에는 `briefing set --every-minutes <분> --ref <근거>`로 바꾼다. 분 값이 있으면 `every_hours`보다 우선한다. `briefing set --on-phase true|false --ref <근거>`는 단계 전환 브리핑을 바꾼다.
@@ -54,7 +55,7 @@ watch doctor
 | `resumed` | 재개 요청 **뒤에** 새 산출물이 생겼다 |
 | `resume-requested` | 채팅을 깨웠거나 작업자를 띄웠고 산출물이 아직 없다 |
 | `turn-silent` | 채팅의 턴이 열린 채 `stall_minutes` 동안 세션 기록이 늘지 않았다 |
-| `stalled` | 할 일이 있는데 (가) 턴, 작업자, 대기가 없는 상태가 점검 한 주기 이어졌다, (나) `stall_minutes` 동안 산출물이 없다, (다) `phase_minutes` 동안 강한 진척이 없다. 셋 중 하나 |
+| `stalled` | 할 일이 있는데 (가) 턴, 서브에이전트, 작업자, 대기가 없는 상태가 점검 한 주기 이어졌다, (나) `stall_minutes` 동안 산출물이 없다, (다) `phase_minutes` 동안 강한 진척이 없다. 셋 중 하나 |
 | `progressing` | `stall_minutes` 안에 산출물이 바뀌었다 |
 | `unproven` | 아직 확인한 산출물이 없다 |
 
@@ -68,7 +69,7 @@ watch doctor
 2. **재개 지시**(`watch claim`을 부르라는 메시지)면 먼저 `watch claim <번호>`를 부른다. 성공했을 때만 일하고, 한 항목에서 끝내지 않고 `status`의 `actionable`이 비거나 사람의 결정만 남을 때까지 이어 간다. 거절되면 고치지 않는다.
 3. 긴 턴 도중에 훅으로 들어온 메시지면 브리핑하고 하던 일을 계속한다.
 4. 그 밖의 메시지는 현황만 보고한다. 그 메시지로 일을 시작하지 않는다.
-5. Claude Code·agy는 브리핑한 뒤 `watch listen`을 백그라운드 명령으로 다시 띄운다.
+5. Claude Code·agy는 **먼저** `watch listen`을 백그라운드 명령으로 다시 띄운다. 메시지의 둘째 줄이 이 지시다. 살아 있는 listen 없이 `watch claim`을 부르면 응답의 `listen`이 다시 알리고, `status`의 `watch.warnings`에도 남는다.
 
 전달은 세션 기록에 그 메시지와 뒤따른 에이전트 답이 있을 때만 확인한 것으로 보고 `brief` 사건을 남긴다. 앞 메시지가 전달되기 전에는 queue에 새로 쌓지 않는다. 묶은 세션의 창이 닫혀 있으면 메시지를 보내지 않는다.
 
@@ -78,7 +79,7 @@ watch doctor
 | Claude Code | `watch listen`(백그라운드 명령) | 도구 사용 후 훅 | 세션 기록 |
 | Antigravity CLI(agy) | `watch listen`(백그라운드 명령) | 없음 | 확인할 수 없다 |
 
-`watch listen`은 메시지가 생기면 출력하고 끝난다. 하네스가 그 결과를 새 턴으로 전달한다. 캠페인이 일시정지·종료됐거나 `--timeout-s`가 지나면 `message` 없이 끝난다. 살아 있는 `watch listen`이 없으면 그 채팅에는 통로가 없으므로, 정체하면 작업자를 띄운다.
+`watch listen`은 메시지가 생기면 출력하고 끝난다. 하네스가 그 결과를 새 턴으로 전달한다. 캠페인이 일시정지·종료됐거나 `--timeout-s`가 지나면 `message` 없이 끝난다. 살아 있는 `watch listen`이 없으면 그 채팅에는 통로가 없으므로, 정체하면 작업자를 띄운다. listen이 가져간 메시지는 `handed`다. 전달 확인은 아니며, 다음 브리핑 때가 되면 새 메시지를 보낸다.
 
 ## 긴 대기
 
@@ -116,10 +117,24 @@ watch wait --until <기한> --unit <systemd 사용자 유닛> --reason <사유>
 
 ## 쓰는 주체는 하나
 
-- 채팅과 작업자는 캠페인의 쓰기 권한 하나를 나눠 쓴다. 채팅의 턴이 도는 중이거나 `watch claim`이 유지되는 동안에는 작업자를 띄우지 않는다. 채팅의 권한은 턴이 끝나거나 세션 프로세스가 없어지면 풀린다.
+- 채팅과 작업자는 캠페인의 쓰기 권한 하나를 나눠 쓴다. 채팅의 턴이 도는 중이거나, 채팅이 띄운 서브에이전트가 돌거나, `watch claim`이 유지되는 동안에는 작업자를 띄우지 않는다. 채팅의 권한은 턴과 서브에이전트가 모두 끝나거나 세션 프로세스가 없어지면 풀린다. 턴 상태를 읽을 수 없는 agy는 claim 뒤 `stall_minutes` 동안 산출물이 없으면 풀린다.
 - `watch claim`은 `watch pause`, 사용자 중단, 작업자 실행 중, 지난 점검 번호면 거절한다.
 - 작업자가 도는 동안의 브리핑은 현황만 전하고, 종료 훅은 다음 일을 지시하지 않는다. 사용자가 직접 입력한 지시는 막지 않는다.
 - 작업자는 `PM_WORKER=1`로 뜨며 훅이 그 세션을 묶지 않는다. 작업자는 `phase close --attempt <번호>`로 자기 시도임을 확인한다.
+
+## 채팅의 서브에이전트
+
+채팅의 턴이 끝났어도 그 채팅이 띄운 서브에이전트가 돌면 채팅이 일하는 중이다. "아무도 일하지 않는다" 판정과 작업자 기동이 없고, claim이 유지되며, 그 재개 지시는 실패나 성과 없음으로 세지 않는다. 종료 훅도 다음 일을 지시하지 않는다. 브리핑은 queue나 listen으로 간다.
+
+| 하네스 | 도는 서브에이전트 |
+|---|---|
+| Claude Code | 세션 기록에 백그라운드 시작(`async_launched`)이 있고 그 `<task-notification>`의 종료 상태가 아직 없다. 알림 뒤에 그 에이전트의 기록이 더 늘면 다시 도는 것으로 본다 |
+| Codex | 이 세션에서 갈라진 rollout(`parent_thread_id`)의 턴이 열려 있다. 창이 열어 둔 rollout에서 찾고, 창을 볼 수 없으면 묶은 날부터의 날짜 폴더에서 찾는다 |
+| agy | 알 수 없다 |
+
+- 기록이 `stall_minutes` 동안 늘지 않은 서브에이전트는 세지 않는다. 권한 확인에서 멈춘 것도 여기에 든다. 그 뒤에는 작업자가 뜰 수 있다.
+- 산출물 없이 기록만 늘면 살아 있는 채팅과 같이 방법을 바꾸라는 지시를 한 번 queue나 listen으로 보내고, `stall_minutes`가 더 지나면 사람에게 알린다. 산출물의 `stall_minutes`·`phase_minutes` 기준은 그대로다.
+- 서브에이전트 안에서 불린 훅(`agent_id`, 또는 Codex의 하위 rollout)은 채팅의 호출로 보지 않는다. 세션을 다시 묶지 않고, 브리핑을 받지 않고, 훅 흔적으로 남지 않는다.
 
 ## 실행자 측 실패
 
@@ -135,7 +150,7 @@ Codex와 Claude Code의 오류만 가른다. agy의 실패와 구분할 수 없�
 ## 권한
 
 - Codex 작업자의 기본은 `workspace-write`이고 캠페인 폴더, 대상 저장소, 그 `.git`을 쓰기 경로로 더한다.
-- Claude Code 작업자는 정하지 않으면 하네스 기본 권한이며 파일을 쓰지 못할 수 있다. agy는 실행기가 권한을 정하지 않는다. `watch install`이 경고를 보인다.
+- Claude Code 작업자는 정하지 않으면 하네스 기본 권한이며 파일을 쓰지 못할 수 있다. agy는 실행기가 권한을 정하지 못하므로 agy의 설정에서 쓰기를 허용한다. `watch install`이 경고를 보인다.
 - **`policy set --worker-permission <값> --ref <근거>`는 사용자가 직접 정했을 때만 부른다.** `--ref`에는 그 결정이 기록된 곳을 적는다. `danger-full-access`와 `bypassPermissions`는 이 기록이 있어야만 쓴다.
 
 ## 결정과 사전승인
@@ -159,7 +174,9 @@ approval revoke <id> --reason <사유>
 
 1. `--ref` 없이 부르면 `cell-change-needs-user`로 거절하고 결정(`cell-change`)을 연다. 사용자에게 묻고 다른 일을 계속한다.
 2. 승낙이면 `hitl answer <id> --ref <근거> --allow` 뒤에 같은 명령을 `--ref <근거>`와 함께 다시 부른다.
-3. 거절이면 `--allow` 없이 `hitl answer`를 부른다. 그 변경은 `cell-change-denied`로 남는다.
+3. 거절이면 `--allow` 없이 `hitl answer`를 부른다. 그 변경은 `cell-change-denied`로 남는다. 사용자가 나중에 허락하면 그 답이 적힌 **새** `--ref`로 다시 부른다. 거절 답의 `--ref`로는 안 된다.
+
+더하고 뺀 `--ref`는 `journey.jsonl`의 `cell-add`, `cell-cancel` 사건에 남는다.
 
 사용자가 승인해 더한 cell은 `auto_cells`에 세지 않는다. 방식은 사용자의 결정으로 `policy set --cell-changes ask|auto --ref <근거>`로 바꾼다.
 
@@ -201,7 +218,7 @@ approval revoke <id> --reason <사유>
 
 - 컴퓨터나 WSL이 꺼지면 아무것도 돌지 않는다. 켜진 뒤의 첫 점검이 빈 구간을 적는다.
 - 감시기는 `/proc`와 systemd 사용자 유닛을 쓴다. Linux가 아닌 곳은 지원하지 않는다.
-- agy는 턴 상태를 알 수 없다. 전달 확인, `turn-silent`, "아무도 일하지 않는다" 판정이 없고, `watch claim`의 권한은 `phase_minutes`가 지나거나 창이 닫혀야 풀린다.
-- 채팅이 `watch claim` 뒤 백그라운드 서브에이전트에게 맡기고 턴을 끝내면, 감시기는 그 서브에이전트를 보지 못해 같은 항목에 작업자를 띄울 수 있다(Claude Code에서 확인). 감시를 켠 캠페인에서는 수행자를 백그라운드로 두고 턴을 끝내지 않는다.
+- agy는 턴 상태와 서브에이전트를 알 수 없다. 전달 확인, `turn-silent`, "아무도 일하지 않는다" 판정이 없다. `watch claim`의 권한은 `stall_minutes` 동안 산출물이 없거나 창이 닫히면 풀리므로, 그보다 오래 산출물 없이 일하면 작업자와 겹칠 수 있다.
+- 서브에이전트 판정은 하네스의 기록 형식에 기댄다. 형식이 바뀌면 서브에이전트를 못 볼 수 있다.
 - Codex는 검토하지 않은 훅을 알림 없이 건너뛴다([hooks.md](hooks.md)). 타이머 경로는 훅 없이도 돈다.
 - 실제 시험은 아주 작은 cell로 했다. Codex는 queue와 훅, Claude Code와 agy는 `watch listen`으로 쉬는 채팅에 메시지가 들어가는 것을 확인했다. 몇 시간짜리 캠페인의 동작은 확인하지 않았다.

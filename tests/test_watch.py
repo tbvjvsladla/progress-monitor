@@ -65,7 +65,7 @@ class Watch(Sandbox):
         patched = mock.patch.dict(os.environ, environment)
         patched.start()
         case.addCleanup(patched.stop)
-        for name in ("PM_WORKER", "CODEX_THREAD_ID", "PM_CAMPAIGNS_DIR"):
+        for name in ("PM_WORKER", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "PM_CAMPAIGNS_DIR"):
             os.environ.pop(name, None)
         root = mock.patch.object(pm, "REPO", self.tmp)
         root.start()
@@ -972,8 +972,8 @@ class WriterTests(unittest.TestCase):
         sb.tick(0)
         sb.tick(25)
         sb.ok("watch", "claim", str(sb.watch()["attempt"]["tick"]))
-        sb.tick(46)
-        sb.tick(70)
+        sb.tick(30)
+        sb.tick(44)          # inside stall_minutes of the claim: it still holds
         self.assertEqual(sb.workers(), [])
 
     def test_an_open_turn_blocks_every_resume(self):
@@ -1115,6 +1115,19 @@ class CodexWindowTests(unittest.TestCase):
         sb.tick(0)
         sb.tick(25)
         self.assertEqual((queued(sb), len(sb.workers())), ([], 1))
+
+    def test_a_process_reaped_while_it_is_read_does_not_fail_the_tick(self):
+        module = sys.modules["pm_watch"]
+        real = Path.read_text
+
+        def reaped(path, *args, **kwargs):
+            if path.name == "comm" and path.parent.name != "1":
+                raise ProcessLookupError(3, "No such process")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", reaped), \
+                mock.patch.object(Path, "iterdir", side_effect=PermissionError):
+            self.assertFalse(module.transcript_held(__file__))
 
     def test_a_sandboxed_observer_does_not_call_the_window_closed(self):
         sb = Watch(self)
@@ -1457,6 +1470,254 @@ class SecondTrialTests(unittest.TestCase):
         self.assertGreaterEqual(len(sb.workers()), 3)
 
 
+NOTICE = ("<task-notification>\n<task-id>{}</task-id>\n<tool-use-id>t</tool-use-id>\n<status>{}</status>\n"
+          "<summary>s</summary>\n</task-notification>")
+
+
+class Delegating:
+    """A bound chat that can claim, hand the work to a background subagent and end its turn."""
+
+    def __init__(self, case: unittest.TestCase, harness: str):
+        self.harness = harness
+        self.sb = sb = Watch(case, tick_minutes=5, worker=harness)
+        if harness == "codex":
+            sb.bind()
+            self.day = sb.tmp / "codex" / "sessions" / f"{sb.clock:%Y/%m/%d}"
+            self.day.mkdir(parents=True)
+        else:
+            window = sleeper(case)
+            self.record = sb.tmp / "claude" / "projects" / "p" / f"{SESSION}.jsonl"
+            self.record.parent.mkdir(parents=True)
+            self.assistant("end_turn")
+            sb.ok("watch", "bind", "--harness", "claude", "--session", SESSION, "--pid", str(window.pid))
+            state = sb.watch()
+            state["listener"] = {"pid": window.pid, "pid_start": None}
+            sb.write(sb.inst / "watch.json", state)
+        sb.tick(0)
+        self.minute = 0
+
+    def line(self, path: Path, entry: dict) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+
+    def at(self, minute: float) -> str:
+        self.sb.at(minute)
+        return os.environ["PM_NOW"]
+
+    def assistant(self, stop: str) -> None:
+        self.line(self.record, {"type": "assistant", "message": {"stop_reason": stop}})
+
+    def messages(self) -> list[str]:
+        if self.harness == "codex":
+            return queued(self.sb)
+        outbox = self.sb.inst / "watch-outbox.json"
+        return [json.loads(outbox.read_text(encoding="utf-8"))["message"]] if outbox.is_file() else []
+
+    def child_path(self, name: str) -> Path:
+        if self.harness == "codex":
+            return self.day / f"rollout-x-{name}.jsonl"
+        return self.record.with_suffix("") / "subagents" / f"agent-{name}.jsonl"
+
+    def claim(self) -> None:
+        if self.harness == "codex":
+            self.sb.turn("task_started")
+            self.sb.say("user", self.messages()[-1])
+        else:
+            self.line(self.record, {"type": "user", "message": {"content": "resume"}})
+        self.sb.ok("watch", "claim", str(self.sb.watch()["attempt"]["tick"]))
+
+    def launch(self, name: str) -> None:
+        """Start a subagent and end the chat's own turn."""
+        if self.harness == "codex":
+            self.line(self.child_path(name), {"type": "session_meta", "payload": {
+                "id": name, "session_id": SESSION, "parent_thread_id": SESSION}})
+            self.line(self.child_path(name), {"type": "event_msg", "payload": {"type": "task_started"}})
+            self.hold(self.sb.record, self.child_path(name))          # the TUI keeps child rollouts open
+            self.sb.turn("task_complete")
+        else:
+            self.line(self.record, {"type": "user", "message": {"content": [{"type": "tool_result"}]},
+                                    "toolUseResult": {"status": "async_launched", "agentId": name}})
+            self.line(self.child_path(name), {"type": "user", "timestamp": self.at(self.minute), "agentId": name})
+            self.assistant("end_turn")
+
+    def hold(self, *paths: Path) -> None:
+        handles = [path.open(encoding="utf-8") for path in paths]
+        self.sb.close_window()
+        self.sb.window = subprocess.Popen(["sleep", "300"], pass_fds=[handle.fileno() for handle in handles])
+        for handle in handles:
+            handle.close()
+
+    def works(self, name: str, minute: float) -> None:
+        self.line(self.child_path(name), {"type": "assistant", "timestamp": self.at(minute)})
+
+    def finishes(self, name: str, minute: float) -> None:
+        if self.harness == "codex":
+            self.line(self.child_path(name), {"type": "event_msg", "payload": {"type": "task_complete"}})
+        else:
+            self.line(self.record, {"type": "queue-operation", "operation": "enqueue", "timestamp": self.at(minute),
+                                    "content": NOTICE.format("shell1", "completed")})
+            self.line(self.record, {"type": "queue-operation", "operation": "enqueue", "timestamp": self.at(minute),
+                                    "content": NOTICE.format(name, "completed")})
+
+    def tick(self, minute: float) -> dict:
+        self.minute = minute
+        return self.sb.tick(minute)
+
+
+class SubagentTests(unittest.TestCase):
+    def delegated(self, harness: str) -> Delegating:
+        chat = Delegating(self, harness)
+        chat.tick(5)
+        chat.claim()
+        chat.launch("kid1")
+        return chat
+
+    def test_replay_of_the_fifth_trial_starts_no_worker(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                chat = self.delegated(harness)
+                sb = chat.sb
+                for minute in range(10, 40, 5):
+                    chat.works("kid1", minute)
+                    chat.tick(minute)
+                self.assertEqual((sb.workers(), sb.watch()["writer"]["kind"], sb.watch()["attempt"]["rung"]),
+                                 ([], "chat", "chat"))
+                self.assertEqual(sb.watch()["ladder"]["phase:a1/prepare"].get("chat_dry", 0), 0)
+                sb.ok("phase", "start", "a1", "prepare")
+                sb.ok("phase", "close", "a1", "prepare")
+                commit(sb, "by-subagent.txt")
+                chat.finishes("kid1", 41)
+                chat.tick(42)          # idle again with the subagent gone: not yet one tick
+                if harness == "claude":
+                    chat.assistant("tool_use")          # the notification opens the next turn
+                else:
+                    sb.turn("task_started")
+                sb.ok("phase", "start", "a1", "change")
+                chat.tick(48)
+                self.assertEqual((sb.workers(), sb.watch()["dry"]), ([], []))
+
+    def test_without_a_holder_the_day_folders_since_the_binding_are_searched(self):
+        chat = self.delegated("codex")
+        module = sys.modules["pm_watch"]
+        bound = chat.sb.watch()["bound"]
+        with mock.patch.object(module, "transcript_held", return_value=None):
+            self.assertEqual(list(module.codex_subagents(bound, os.environ["PM_NOW"])), ["kid1"])
+
+    def test_a_dead_subagent_does_not_hold_the_ladder(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                chat = self.delegated(harness)
+                chat.tick(10)
+                chat.tick(15)
+                self.assertEqual(chat.sb.workers(), [])
+                for minute in range(20, 60, 5):
+                    chat.tick(minute)
+                self.assertTrue(chat.sb.workers())
+
+    def test_a_resumed_claude_agent_counts_again(self):
+        chat = self.delegated("claude")
+        chat.finishes("kid1", 6)
+        running = sys.modules["pm_watch"].claude_subagents
+        self.assertEqual(list(running(str(chat.record))), [])
+        chat.works("kid1", 8)
+        self.assertEqual(list(running(str(chat.record))), ["kid1"])
+
+    def test_a_delegated_chat_is_briefed_and_nudged_through_its_queue(self):
+        for harness in ("claude", "codex"):
+            with self.subTest(harness=harness):
+                chat = self.delegated(harness)
+                seen = []
+                for minute in range(10, 80, 5):
+                    chat.works("kid1", minute)
+                    chat.tick(minute)
+                    seen += [m for m in chat.messages()[-1:] if "산출물 없이 돌고 있다" in m and m not in seen]
+                self.assertEqual((len(seen), len(chat.sb.alerts()), chat.sb.workers()), (1, 1, []))
+
+    def test_the_stop_hook_waits_for_the_subagents(self):
+        chat = self.delegated("claude")
+        self.assertIsNone(chat.sb.hook(SESSION, "claude"))
+        chat.finishes("kid1", 6)
+        self.assertIsNotNone(chat.sb.hook(SESSION, "claude"))
+
+    def test_a_subagents_hooks_are_not_the_chats(self):
+        sb = Watch(self)
+        sb.bind(turn="open")
+        sb.ok("briefing", "set", "--every-minutes", "10", "--ref", "c")
+        sb.tick(0)
+        sb.tick(10)
+        child = sb.tmp / "codex" / "sessions" / "rollout-kid1.jsonl"
+        child.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": "kid1", "session_id": SESSION, "parent_thread_id": SESSION}}) + "\n", encoding="utf-8")
+        calls = (("codex", {"session_id": SESSION, "transcript_path": str(child)}),
+                 ("claude", {"session_id": SESSION, "agent_id": "kid1", "transcript_path": str(child)}))
+        for harness, payload in calls:
+            self.assertIsNone(sb.pm("post-tool-hook", "--harness", harness, stdin=json.dumps(payload))[1])
+            self.assertIsNone(sb.hook(SESSION, harness, **{k: v for k, v in payload.items() if k != "session_id"}))
+        self.assertEqual(sb.watch()["bound"]["transcript"], str(sb.record))
+        self.assertIsNone(sb.watch()["message"]["injected"])
+        self.assertFalse((sb.inst / "watch-hooks.json").exists())
+
+
+class ListenTests(unittest.TestCase):
+    def bound(self) -> Delegating:
+        return Delegating(self, "claude")
+
+    def test_bind_reads_the_claude_session_id_from_the_environment(self):
+        sb = Watch(self)
+        self.assertIn("CLAUDE_CODE_SESSION_ID", sb.no("watch", "bind", "--harness", "claude", code=2)["error"])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "from-env"}):
+            self.assertEqual(sb.ok("watch", "bind", "--harness", "claude")["bound"]["session"], "from-env")
+
+    def test_the_listener_is_asked_for_first_and_missed_aloud(self):
+        chat = self.bound()
+        sb = chat.sb
+        chat.tick(5)
+        self.assertIn("`watch listen`을", chat.messages()[-1].splitlines()[1])
+        self.assertEqual(sb.ok("status")["watch"]["warnings"], [])
+        taken = sb.ok("watch", "listen", "--timeout-s", "0")
+        self.assertEqual((taken["tick"], sb.watch()["message"]["status"]), (2, "handed"))
+        state = sb.watch()
+        state["listener"] = None
+        sb.write(sb.inst / "watch.json", state)
+        self.assertIn("watch listen", " ".join(sb.ok("status")["watch"]["warnings"]))
+        chat.line(chat.record, {"type": "user", "message": {"content": "resume"}})
+        self.assertIn("watch listen", sb.ok("watch", "claim", "2")["listen"])
+
+    def test_an_unreadable_turn_releases_the_claim_without_artifacts(self):
+        sb = Watch(self)
+        window = sleeper(self)
+        sb.ok("watch", "bind", "--harness", "agy", "--session", SESSION, "--pid", str(window.pid))
+        state = sb.watch()
+        state["listener"] = {"pid": window.pid, "pid_start": None}
+        sb.write(sb.inst / "watch.json", state)
+        sb.tick(0)
+        sb.tick(25)
+        sb.ok("watch", "claim", str(sb.watch()["attempt"]["tick"]))
+        (sb.target / "alpha" / "w.txt").write_text("1", encoding="utf-8")
+        sb.tick(35)
+        sb.tick(50)
+        self.assertIsNotNone(sb.watch()["writer"])
+        sb.tick(56)
+        self.assertIsNone(sb.watch()["writer"])
+
+
+class CellChangeRecordTests(unittest.TestCase):
+    def test_refs_are_recorded_and_a_new_ref_overrides_a_no(self):
+        sb = Watch(self)
+        sb.ok("policy", "set", "--cell-changes", "ask", "--ref", "chat")
+        sb.no("cell", "cancel", "a2", "--reason", "x")
+        sb.ok("hitl", "answer", "h1", "--ref", "said no")
+        sb.ok("cell", "cancel", "a2", "--reason", "x", "--ref", "asked again: yes")
+        sb.ok("cell", "add", sb.spec("c9", "g-b"), "--ref", "said yes")
+        refs = [e.get("ref") for e in sb.events("cell-cancel") + sb.events("cell-add")]
+        self.assertEqual(refs, ["asked again: yes", "said yes"])
+
+    def test_agy_is_not_told_to_set_a_policy_that_does_nothing(self):
+        warning = Watch(self, worker="agy").ok("watch", "install")["warning"]
+        self.assertNotIn("policy set", warning)
+
+
 class CompatibilityTests(unittest.TestCase):
     def test_previous_pm_reads_a_new_instance(self):
         old = subprocess.run(["git", "-C", str(HERE.parent), "show", "2cb73ca:scripts/pm.py"], capture_output=True,
@@ -1530,8 +1791,9 @@ class DecisionTests(unittest.TestCase):
         sb.ok("cell", "add", sb.spec("c9", "g-b"), "--ref", "user said yes")
         self.assertEqual(sb.cell("c9")["origin"], "plan")
         sb.ok("hitl", "answer", "h2", "--ref", "user said no")
-        self.assertEqual(sb.no("cell", "cancel", "a2", "--reason", "x", "--ref", "r")["refused"],
+        self.assertEqual(sb.no("cell", "cancel", "a2", "--reason", "x", "--ref", "user said no")["refused"],
                          "cell-change-denied")
+        self.assertEqual(sb.no("cell", "cancel", "a2", "--reason", "x")["refused"], "cell-change-denied")
 
     def test_approval_closed_kinds(self):
         sb = Watch(self)

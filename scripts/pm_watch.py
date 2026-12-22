@@ -45,6 +45,9 @@ BRIEF_EVENTS = ("phase-close", "gate", "final")
 TRY_LIMIT = 3
 CHAT_LIMIT = 3          # chat resumes of one item that end without strong progress before a worker takes it
 DRY_ITEMS = 2           # different items in a row the chat ended dry on before later ones skip it
+NOTIFIED_RE = re.compile(r"<task-id>([^<]+)</task-id>(?:(?!</task-notification>).)*?<status>([^<]+)</status>", re.DOTALL)
+ENDED_STATUSES = ("completed", "failed", "killed", "stopped", "cancelled", "error")
+RELISTEN = "먼저 `watch listen`을 백그라운드 명령으로 다시 띄운다. 다음 브리핑과 재개 지시가 그 통로로만 온다."
 WATCHED_BLOCK_CAP = 2   # stop-hook blocks without a state change when a live watcher takes over anyway
 IDLE_SLACK = 0.9          # a timer fires a little early or late; this much of a tick counts as one
 SANDBOX_INITS = ("bwrap", "codex")          # as pid 1: /proc shows the sandbox only, not the chat window
@@ -76,7 +79,7 @@ EMPTY_STATE = {
     "bound": None, "paused": None, "message": None, "attempt": None, "worker": None, "writer": None,
     "ladder": {}, "executor": None, "waits": [], "listener": None, "transcript": None, "brief_at": None,
     "events_seen": None, "notified": {}, "stalled_since": None, "last_delivery": None, "tick_minutes": None,
-    "attempt_floor": None, "idle": None, "chat": None, "dry": [], "nudge": None, "notices": [], "resumed_interrupts": 0,
+    "attempt_floor": None, "idle": None, "chat": None, "dry": [], "subagents": {}, "nudge": None, "notices": [], "resumed_interrupts": 0,
     "metrics": {"idle_seconds": 0.0, "stalls": 0, "recoveries": 0, "recovery_seconds": 0.0, "worker_runs": 0,
                 "worker_no_output": 0},
 }
@@ -257,26 +260,48 @@ def read_session(harness: str, path: str | None, tick: int | None) -> dict:
 
 # Artifacts
 
-def transcript_held(path: str) -> bool | None:
-    """Whether a process of this user keeps the session record open; None when this process cannot tell."""
+def process_name(folder: Path) -> str:
+    """The program name of a /proc entry, or an empty string once the process has ended."""
+    try:
+        return (folder / "comm").read_text(encoding="utf-8")
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+
+
+def transcript_held(path: str, others: set[str] | None = None) -> bool | None:
+    """Whether a process of this user keeps the session record open; None when this process cannot tell.
+
+    When `others` is given, the other rollouts those processes hold are added to it.
+    """
     try:
         if (pm.PROC / "1" / "comm").read_text(encoding="utf-8").startswith(SANDBOX_INITS):
             return None
     except OSError:
         return None
-    target, hidden = os.path.realpath(path), False
+    target, hidden, held = os.path.realpath(path), False, False
     for folder in pm.PROC.glob("[0-9]*"):
+        links = []
         try:
             if folder.stat().st_uid != os.getuid():
                 continue
             for link in (folder / "fd").iterdir():
-                if os.readlink(link) == target:
-                    return True
+                try:
+                    links.append(os.readlink(link))
+                except FileNotFoundError:
+                    continue          # closed while we looked
         except (FileNotFoundError, ProcessLookupError):
-            continue          # it, or one of its files, closed while we looked
+            continue          # the process ended while we looked
         except PermissionError:
-            comm = folder / "comm"
-            hidden = hidden or (comm.is_file() and comm.read_text(encoding="utf-8").startswith("codex"))
+            hidden = hidden or process_name(folder).startswith("codex")
+            continue
+        if target not in links:
+            continue
+        held = True
+        if others is None:
+            break
+        others.update(link for link in links if link != target and Path(link).match("rollout-*.jsonl"))
+    if held:
+        return True
     return None if hidden else False
 
 
@@ -288,6 +313,142 @@ def session_alive(bound: dict) -> bool | None:
         if held is not None:
             return held
     return pm.record_alive(bound)
+
+
+# Subagents of the chat: work that goes on after the chat's own turn ended
+
+def notification_text(entry: dict) -> str:
+    """The `<task-notification>` a Claude Code record entry carries, or an empty string."""
+    content = entry.get("content") if entry.get("type") == "queue-operation" else None
+    if entry.get("type") == "user":
+        content = (entry.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = "\n".join(str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return content if isinstance(content, str) and content.lstrip().startswith("<task-notification>") else ""
+
+
+def last_time(path: Path) -> str | None:
+    """The time of the last complete entry of a record."""
+    if not path.is_file():
+        return None
+    for line in reversed(path.read_text(encoding="utf-8", errors="replace").splitlines()):
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue          # a line the harness has not finished writing
+        if isinstance(entry, dict) and entry.get("timestamp"):
+            return entry["timestamp"]
+    return None
+
+
+def claude_subagents(transcript: str) -> dict[str, Path]:
+    """Background agents launched by this session with no terminal notification since their last record."""
+    launched: set[str] = set()
+    ended: dict[str, str | None] = {}
+    with Path(transcript).open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if "async_launched" not in line and "<task-notification>" not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue          # a line the harness has not finished writing
+            result = entry.get("toolUseResult")
+            if isinstance(result, dict) and result.get("status") == "async_launched" and result.get("agentId"):
+                launched.add(result["agentId"])
+                ended.pop(result["agentId"], None)
+            for task, status in NOTIFIED_RE.findall(notification_text(entry)):
+                if status in ENDED_STATUSES:
+                    ended[task] = entry.get("timestamp")
+    running = {}
+    for agent in launched:
+        record = Path(transcript).with_suffix("") / "subagents" / f"agent-{agent}.jsonl"
+        if agent in ended:
+            latest, end = pm.parse_time(last_time(record)), pm.parse_time(ended[agent])
+            if not (latest and end and latest > end):          # later records: it was resumed
+                continue
+        running[agent] = record
+    return running
+
+
+def session_meta(path: Path) -> dict:
+    """The `session_meta` of a Codex rollout, its first line."""
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        line = handle.readline()
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        return {}          # not written yet
+    return entry.get("payload") or {} if entry.get("type") == "session_meta" else {}
+
+
+def day_rollouts(since: str, moment: str) -> list[Path]:
+    """The rollouts in the day folders from the day before the binding (folders use local dates) on."""
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    day, last = pm.parse_time(since).date() - timedelta(days=1), pm.parse_time(moment).date() + timedelta(days=1)
+    found = []
+    while day <= last:
+        found += (root / f"{day:%Y}" / f"{day:%m}" / f"{day:%d}").glob("rollout-*.jsonl")
+        day += timedelta(days=1)
+    return found
+
+
+def codex_subagents(bound: dict, moment: str) -> dict[str, Path]:
+    """Threads spawned from this session whose turn is open."""
+    held: set[str] = set()
+    if transcript_held(bound["transcript"], held):
+        candidates = [Path(path) for path in held]
+    else:
+        candidates = day_rollouts(bound["since"], moment)
+    running = {}
+    for path in candidates:
+        meta = session_meta(path)
+        child = meta.get("id")
+        if child and child != bound["session"] \
+                and bound["session"] in (meta.get("session_id"), meta.get("parent_thread_id")) \
+                and read_session("codex", str(path), None)["turn"] == "open":
+            running[child] = path
+    return running
+
+
+def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: str,
+                      stall_s: float) -> tuple[list[str], dict]:
+    """The subagents that count as the chat working, and what to remember about their records.
+
+    One whose record has not grown for `stall_s` no longer counts; none counts once the window is closed.
+    """
+    transcript = bound.get("transcript")
+    if alive is False or not transcript or not Path(transcript).is_file():
+        return [], {}
+    if bound["harness"] == "claude":
+        found = claude_subagents(transcript)
+    elif bound["harness"] == "codex":
+        found = codex_subagents(bound, moment)
+    else:
+        return [], {}
+    running, seen = [], {}
+    for name, record in sorted(found.items()):
+        size = record.stat().st_size if record.is_file() else 0
+        known = tracked.get(name)
+        grown_at = known["grown_at"] if known and known["size"] == size else moment
+        seen[name] = {"size": size, "grown_at": grown_at}
+        if seconds_between(grown_at, moment) < stall_s:
+            running.append(name)
+    return running, seen
+
+
+def subagent_call(payload: dict, harness: str) -> bool:
+    """True for a hook called inside a subagent, which is not the chat."""
+    if payload.get("agent_id"):
+        return True
+    path = payload.get("transcript_path")
+    if harness != "codex" or not path:
+        return False
+    session = str(payload.get("session_id"))
+    meta = session_meta(Path(path))
+    return not Path(path).name.endswith(f"{session}.jsonl") or bool(meta.get("parent_thread_id"))
 
 
 def excluded(rel: Path) -> bool:
@@ -594,12 +755,17 @@ def gather(camp: pm.Campaign, state: dict, moment: str) -> dict:
     if bound:
         session = read_session(bound["harness"], bound.get("transcript"), message["tick"] if message else None)
         session.update(harness=bound["harness"], alive=session_alive(bound))
+    limits, tracked = config(camp), {}
+    if session:
+        session["running"], tracked = running_subagents(bound, session["alive"], state["subagents"], moment,
+                                                        limits["stall_s"])
     items = [{**{k: item.get(k) for k in ("kind", "text", "command", "cell", "phase", "group")},
               "identity": identity(item)} for item in pm.actionable(camp)]
     return {
         "now": moment,
         "campaign": {key: camp.decl.get(key) for key in ("id", "plan_ref")},
-        "config": config(camp),
+        "config": limits,
+        "subagents": tracked,
         "items": items,
         "waiting": [{**{k: h.get(k) for k in ("cell", "group", "final", "question")}, "id": h["id"],
                      "kind": h.get("kind")}
@@ -650,6 +816,9 @@ def compose(state: dict, snap: dict, tick: int, resume: bool, channel: str, work
         lines.append("사용자가 멈춘 상태다. 현황만 보고한다. 캠페인 파일과 대상을 고치지 않고 어떤 일도 시작하지 않는다.")
     elif worker:
         lines.append("백그라운드 작업자가 도는 중이다. 캠페인 파일과 대상을 고치지 말고 현황만 전한다.")
+    elif state["nudge"] and channel != "hook":
+        lines.append("서브에이전트가 산출물 없이 돌고 있다. 지금 방법을 멈추게 하고 다른 방법을 고른다. "
+                     "살아 있는 작업을 기다리는 중이면 `watch wait`로 등록한다.")
     elif resume:
         lines.append(f"그 뒤 `watch claim {tick}`을 부르고 성공했을 때만 일을 이어 간다. 거절되면 고치지 않는다.")
         lines.append("성공하면 한 항목에서 끝내지 않는다. `status`의 actionable이 비거나 사람의 결정만 남을 때까지 "
@@ -660,7 +829,7 @@ def compose(state: dict, snap: dict, tick: int, resume: bool, channel: str, work
     else:
         lines.append("현황만 보고한다. 이 메시지로는 일을 시작하지 않는다.")
     if snap["session"] and snap["session"]["harness"] != "codex":
-        lines.append("브리핑한 뒤 `watch listen`을 백그라운드 명령으로 다시 띄운다.")
+        lines.insert(1, RELISTEN)
     return "\n".join(lines)
 
 
@@ -738,10 +907,19 @@ def back_off(state: dict, moment: str, failure: dict, actions: list) -> None:
         actions.append({"type": "notify", "text": f"실행자를 쓸 수 없다({failure['kind']}): {failure['detail'][:120]}"})
 
 
+def delegated(session: dict | None) -> bool:
+    """True while subagents of the chat run, whatever its own turn says."""
+    return bool(session) and session["alive"] is not False and bool(session["running"])
+
+
+def chat_working(session: dict | None) -> bool:
+    return delegated(session) or bool(session) and session["alive"] is not False and session["turn"] == "open"
+
+
 def claimed_turn_open(state: dict, session: dict | None) -> bool:
+    """True while the chat that claimed the running attempt is still at work."""
     attempt, writer = state["attempt"], state["writer"]
-    return bool(attempt and writer and session) and writer["tick"] == attempt["tick"] \
-        and session["turn"] == "open" and session["alive"] is not False
+    return bool(attempt and writer) and writer["tick"] == attempt["tick"] and chat_working(session)
 
 
 def left_waiting(state: dict, snap: dict, key: str) -> bool:
@@ -777,6 +955,8 @@ def settle_chat(state: dict, snap: dict, strong: bool) -> None:
         state["chat"] = None          # a closed or stopped window says nothing about the work
         return
     delivered = (state["last_delivery"] or {}).get("tick") == chat["tick"]
+    if delegated(session):
+        return
     over = (chat["claimed"] or delivered) and session["turn"] == "idle"
     period = snap["config"]["period_s"] or snap["config"]["stall_s"]
     working = chat["claimed"] and session["turn"] == "open"
@@ -805,7 +985,8 @@ def judge_attempt(state: dict, snap: dict, artifact: bool, strong: bool, actions
         delivered = (state["last_delivery"] or {}).get("tick") == attempt["tick"]
         answered = delivered and session is not None and session["turn"] == "idle"          # it ended with nothing
         late = seconds_between(attempt["at"], moment) >= period
-        if gone or (not claimed_turn_open(state, session) and (answered or late)):
+        busy = claimed_turn_open(state, session) or delegated(session)
+        if gone or (not busy and (answered or late)):
             ladder_entry(state, attempt["identity"])["chat_failed"] = True
             state["attempt"] = None
         return False
@@ -912,7 +1093,7 @@ def track_idle(state: dict, snap: dict) -> None:
     """Since when nobody has been working; a turn, a worker, a wait, a stop or a person's input restarts it."""
     session = snap["session"]
     in_turn = bool(session) and session["alive"] is not False and session["turn"] in ("open", "unknown")
-    working = in_turn or state["worker"] or snap["live"] or state["paused"] or stopped_by_user(state, session)
+    working = in_turn or delegated(session) or state["worker"] or snap["live"] or state["paused"] or stopped_by_user(state, session)
     inputs = session["inputs"] if session else 0
     if working or not snap["items"]:
         state["idle"] = None
@@ -923,8 +1104,7 @@ def track_idle(state: dict, snap: dict) -> None:
 def watch_live_chat(state: dict, snap: dict, actions: list) -> None:
     """A chat that keeps talking without artifacts is told once to change course, then the person is told."""
     moment, limits, session = snap["now"], snap["config"], snap["session"]
-    in_turn = bool(session) and session["turn"] == "open" and session["alive"] is not False
-    if not in_turn or state["state"] in ("waiting-live", "user-stopped", "waiting-human", "complete"):
+    if not chat_working(session) or state["state"] in ("waiting-live", "user-stopped", "waiting-human", "complete"):
         state["nudge"] = None
         return
     nudge = state["nudge"]
@@ -983,8 +1163,7 @@ def plan_resume(state: dict, snap: dict, tick: int, actions: list) -> bool:
     free = reconcile_hangs(state, snap, actions)
     retry_due = bool(state["executor"]) and state["state"] in ("stalled", "unproven", "progressing")
     busy = state["attempt"] or state["worker"] or state["writer"]
-    chatting = bool(session) and session["turn"] == "open" and session["alive"] is not False
-    if busy or chatting or not (state["state"] == "stalled" or retry_due):
+    if busy or chat_working(session) or not (state["state"] == "stalled" or retry_due):
         return False
     if not free:
         return False
@@ -1023,9 +1202,12 @@ def plan_message(state: dict, snap: dict, tick: int, resume: bool, actions: list
     period = limits["period_s"]
     due = (period is not None and seconds_between(state["brief_at"] or state["baseline"], moment) >= period) \
         or (limits["on_phase"] and snap["brief_events"] > state["events_seen"])
+    nudge = state["nudge"]
+    nudged = bool(nudge) and not nudge["injected"] and channel != "hook" and delegated(snap["session"])
+    due = due or nudged
     if channel is None:
         return
-    if message:
+    if message and message["status"] != "handed":
         moved = message["channel"] == "hook" and channel != "hook"
         replace = message["channel"] == "listen" and (due or resume)
         if not (moved or replace):
@@ -1033,6 +1215,8 @@ def plan_message(state: dict, snap: dict, tick: int, resume: bool, actions: list
         resume = resume or message["kind"] == "resume"
     elif not (due or resume):
         return
+    if nudged:
+        nudge["injected"] = moment
     kind = "resume" if resume and not report_only else "brief"
     worker = bool(state["worker"]) or any(a["type"] == "start-worker" for a in actions)
     text = compose(state, snap, tick, kind == "resume", channel, worker)
@@ -1048,6 +1232,7 @@ def decide(prior: dict, snap: dict) -> tuple[dict, list[dict]]:
     """The next watch state and the actions of one tick, from the prior state and a snapshot."""
     state = copy.deepcopy(prior)
     moment, session = snap["now"], snap["session"]
+    state["subagents"] = snap["subagents"]
     actions: list[dict] = [{"type": "notify", "text": text} for text in state["notices"]]
     tick = state["tick"] + 1
     artifact, strong = account_progress(state, snap)
@@ -1056,9 +1241,13 @@ def decide(prior: dict, snap: dict) -> tuple[dict, list[dict]]:
     settle_message(state, snap, actions)
     writer = state["writer"]
     if writer:
-        gone = not session or session["alive"] is False or session["turn"] in ("idle", "interrupted")
+        gone = not session or session["alive"] is False \
+            or (session["turn"] in ("idle", "interrupted") and not delegated(session))
+        # a turn that cannot be read (agy): the claim ends after stall_minutes without any artifact
+        since = state["progress_at"] if state["progress_at"] \
+            and seconds_between(writer["since"], state["progress_at"]) > 0 else writer["since"]
         unseen = session and session["turn"] == "unknown" \
-            and seconds_between(writer["since"], moment) >= snap["config"]["budget_s"]
+            and seconds_between(since, moment) >= snap["config"]["stall_s"]
         if gone or unseen:
             state["writer"] = None
     settle_chat(state, snap, strong and not state["worker"])
@@ -1382,12 +1571,17 @@ def stop_hook_holds(camp: pm.Campaign) -> bool:
                    "alive": session_alive(bound)}
     if state["paused"] or stopped_by_user(state, session):
         return True
+    if session and running_subagents(bound, session["alive"], state["subagents"], moment,
+                                     config(camp)["stall_s"])[0]:
+        return True
     working = bool(worker) and (worker.get("intent") or probe_worker(camp, worker)["running"])
     return working or bool(live_waits(state, moment))
 
 
 def post_tool(camp: pm.Campaign, payload: dict) -> str | None:
     """Text to add to a long turn: a due briefing, a stall nudge, or that a worker is running."""
+    if subagent_call(payload, payload["harness"]):
+        return None
     hook_seen(camp, "post_tool", payload["harness"], str(payload.get("session_id")))
     refresh_binding(camp, payload)
     if not watched(camp):
@@ -1416,9 +1610,11 @@ def post_tool(camp: pm.Campaign, payload: dict) -> str | None:
 # Commands
 
 def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
-    session = args.session or (os.environ.get("CODEX_THREAD_ID") if args.harness == "codex" else None)
+    variable = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}.get(args.harness)
+    session = args.session or (os.environ.get(variable) if variable else None)
     if not session:
-        raise pm.Usage("watch bind needs --session (Codex: run it inside the session, which sets CODEX_THREAD_ID)")
+        raise pm.Usage("watch bind needs --session (or run it inside the session, which sets CODEX_THREAD_ID for "
+                       "Codex and CLAUDE_CODE_SESSION_ID for Claude Code)")
     pid = args.pid or harness_process(args.harness)
     bound = {"harness": args.harness, "session": session, "transcript": find_transcript(args.harness, session),
              "pid": pid, "pid_start": pm.process_start(pid) if pid else None, "pid_ns": pm.pid_namespace(),
@@ -1426,7 +1622,7 @@ def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
         state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
-                     resumed_interrupts=0, chat=None, dry=[])
+                     resumed_interrupts=0, chat=None, dry=[], subagents={})
         save_state(camp, state)
         drop_outbox(camp)
         monitor = camp.monitor()
@@ -1471,6 +1667,12 @@ def on_resume(camp: pm.Campaign) -> None:
         save_state(camp, state)
 
 
+def needs_listener(state: dict) -> bool:
+    """True when the bound chat only hears through `watch listen` and none is waiting."""
+    bound = state["bound"]
+    return bool(bound) and bound["harness"] != "codex" and not pm.record_alive(state["listener"])
+
+
 def cmd_claim(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
@@ -1491,7 +1693,9 @@ def cmd_claim(camp: pm.Campaign, args: argparse.Namespace) -> dict:
         if state["chat"] and state["chat"]["tick"] == args.tick:
             state["chat"]["claimed"] = True
         save_state(camp, state)
-    return {"ok": True, "writer": "chat", "tick": args.tick}
+        unheard = needs_listener(state)
+    reply = {"ok": True, "writer": "chat", "tick": args.tick}
+    return {**reply, "listen": RELISTEN} if unheard else reply
 
 
 def cmd_listen(camp: pm.Campaign, args: argparse.Namespace) -> dict:
@@ -1508,9 +1712,14 @@ def cmd_listen(camp: pm.Campaign, args: argparse.Namespace) -> dict:
         if outbox.is_file():
             with camp.lock():
                 data = pm.read_json(outbox)
-                message = load_state(camp)["message"]
+                state = load_state(camp)
+                message = state["message"]
                 outbox.unlink()
-            if message and message["channel"] == "listen" and message["tick"] == data["tick"]:
+                current = message and message["channel"] == "listen" and message["tick"] == data["tick"]
+                if current:          # taken, not yet seen in the session: the next due briefing may go out
+                    message["status"] = "handed"
+                    save_state(camp, state)
+            if current:
                 return {"ok": True, **data}
         closed = skip_reason(camp) if (camp.base / "ACTIVE").is_file() else "inactive"
         if closed or (args.timeout_s is not None and waited >= args.timeout_s):
@@ -1622,7 +1831,9 @@ def permission_report(camp: pm.Campaign) -> dict:
     value = worker_permission(camp, harness)
     report = {"worker_permission": {"harness": harness, "value": value or "harness-default"}}
     if value == "read-only" or (harness == "agy") or (harness == "claude" and value in (None, "default")):
-        report["warning"] = "이 권한으로는 작업자가 파일을 쓰지 못할 수 있다. `policy set --worker-permission`으로 정한다"
+        fix = "agy는 실행기가 권한을 정하지 못하니 agy의 설정에서 쓰기를 허용한다" if harness == "agy" \
+            else "`policy set --worker-permission`으로 정한다"
+        report["warning"] = f"이 권한으로는 작업자가 파일을 쓰지 못할 수 있다. {fix}"
     return report
 
 
@@ -1718,6 +1929,8 @@ def status_block(camp: pm.Campaign) -> dict:
     warnings = []
     if last and seconds_between(state["last_tick"], moment) > 2 * interval:
         warnings.append("최근 점검이 주기의 2배보다 오래됐다")
+    if needs_listener(state):
+        warnings.append("살아 있는 `watch listen`이 없어 채팅에 브리핑과 재개 지시를 보낼 수 없다")
     attempt = state["attempt"]
     return {
         "state": state["state"], "reason": state["reason"], "last_tick": state["last_tick"],

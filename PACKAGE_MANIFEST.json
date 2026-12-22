@@ -32,7 +32,7 @@
     },
     {
       "path": "SKILL.md",
-      "bytes": 17032,
+      "bytes": 17098,
       "mode": "0644"
     },
     {
@@ -162,7 +162,7 @@
     },
     {
       "path": "references/monitor.md",
-      "bytes": 11411,
+      "bytes": 11648,
       "mode": "0644"
     },
     {
@@ -172,7 +172,7 @@
     },
     {
       "path": "references/watch.md",
-      "bytes": 16726,
+      "bytes": 19099,
       "mode": "0644"
     },
     {
@@ -187,12 +187,12 @@
     },
     {
       "path": "scripts/pm.py",
-      "bytes": 194365,
+      "bytes": 194747,
       "mode": "0755"
     },
     {
       "path": "scripts/pm_watch.py",
-      "bytes": 86854,
+      "bytes": 96657,
       "mode": "0644"
     },
     {
@@ -217,7 +217,7 @@
     },
     {
       "path": "tests/test_watch.py",
-      "bytes": 67073,
+      "bytes": 79913,
       "mode": "0644"
     }
   ]

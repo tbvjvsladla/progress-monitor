@@ -1470,7 +1470,9 @@ def require_cell_decision(camp: Campaign, change: str, question: str, ref: str |
     if (camp.decl.get("decisions") or {}).get("cell_changes") != "ask":
         return
     asked = [h for h in camp.hitls() if h.get("kind") == "cell-change" and h.get("change") == change]
-    if asked and asked[-1]["answer"] is not None and asked[-1]["answer"].get("allow") is not True:
+    answer = asked[-1]["answer"] if asked else None
+    renewed = bool(ref and ref.strip()) and answer is not None and ref != answer.get("ref")
+    if answer is not None and answer.get("allow") is not True and not renewed:          # a new ref: asked again
         raise Refused("cell-change-denied", change=change, hitl=asked[-1]["id"])
     if ref and ref.strip():
         return
@@ -1566,6 +1568,8 @@ def cmd_cell_add(camp: Campaign, args) -> dict:
             fields["group_checks"] = created
         if approved:
             fields["ref"] = args.ref
+        if args.ref:
+            fields["ref"] = args.ref
         camp.emit("cell-add", **fields)
         reopened = reopen_gate(camp, group, f"member added: {name}")
         reset_final(camp)
@@ -1585,7 +1589,7 @@ def cmd_cell_cancel(camp: Campaign, args) -> dict:
                                                            f"되는가? 이유: {args.reason}", args.ref)
         cell["state"] = "cancelled"
         camp.save_decl()
-        camp.emit("cell-cancel", cell=args.cell, reason=args.reason)
+        camp.emit("cell-cancel", cell=args.cell, reason=args.reason, **({"ref": args.ref} if args.ref else {}))
         return {"ok": True, "cell": args.cell, "state": "cancelled"}
 
 
@@ -3614,6 +3618,8 @@ def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dic
         if term and term != "NO_TOOL_CALL":
             return None
     import pm_watch
+    if pm_watch.subagent_call(payload, harness):
+        return None          # a subagent ending is not the chat stopping
     session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     pm_watch.hook_seen(camp, "stop", harness, session)
     monitor = camp.monitor()
