@@ -321,18 +321,7 @@ pub fn cmd_resume(base: &Path, executor: &str, paths: &Paths, args: &Args) -> Ou
         )));
     }
     let active = base.join("ACTIVE");
-    let current = if active.is_file() {
-        let raw = fs::read(&active).map_err(|e| PmError::os(&e))?;
-        let text = String::from_utf8(raw).map_err(|e| {
-            PmError::Internal(format!(
-                "UnicodeDecodeError: {}",
-                crate::py::decode_error(&e)
-            ))
-        })?;
-        strip(&text).to_string()
-    } else {
-        String::new()
-    };
+    let current = crate::watch::state::current_name(base)?;
     if !current.is_empty() && current != name {
         return Err(PmError::refused(
             "another-campaign-active",

@@ -596,3 +596,191 @@ Rust에만 있는 시험
 `PACKAGE_MANIFEST.json`은 이 절을 쓴 뒤 `cargo run --bin package_manifest`로 다시 썼다(82 files, version 2.4.0).
 
 판정: **COMPLETE** (1.4.0 핵심 포팅 및 2.4.0 패키징·문서·템플릿·위생·설치 연기·매니페스트, 이 절).
+
+## 1.5.0의 실행기 — 감시기(`watch`)와 사전 결정
+
+이 절은 `progress-monitor` 1.5.0(`ccc15df`)의 실행기 변경을 이 크레이트의 2.4.0(`a7053ae`)에 옮긴 기록이다. 위의 절은 그때까지의 기록이라 고치지 않는다. 버전, `SKILL.md`·`README.md`·`references/`, `PACKAGE_MANIFEST.json`은 문서·패키징 cell이 이어서 바꾼다. 새 외부 크레이트는 없다. 「의도한 변경」 1~8은 그대로 적용된다.
+
+### 1.5.0 → Rust 대응
+
+| 1.5.0 | Rust |
+|---|---|
+| `scripts/pm.py`: `briefing set`, `policy set`, `approval add`·`revoke`, cell 변경의 결정 확인 | `src/decisions.rs`(호출은 `src/commands.rs`) |
+| `scripts/pm.py`: pid 이름공간, 프로세스의 시작 시각과 나이 | `src/proc.rs`의 `ProcTree` |
+| `scripts/pm.py`: 실행 중인 gate의 `pid_ns`·`limit_s` | `src/checks.rs`의 `run_record`·`check_limit`·`running_elsewhere` |
+| `scripts/pm.py`: `PM_NOW` | `src/time.rs`의 `now` |
+| `scripts/pm.py`: `phase close --attempt`, `status`·`metrics`의 새 항목 | `src/commands.rs`, `src/status.rs` |
+| `scripts/pm.py`: 훅 두 개, `init`의 PostToolUse 조각 | `src/hook.rs`, `src/init.rs` |
+| `scripts/pm.py`: 명령줄 정의 | `src/leaves.rs`(명령 표), `src/cli.rs`(읽기와 실행) |
+| `scripts/pm_watch.py`: 상태 파일, 원장, 설정 | `src/watch/state.rs` |
+| 같은 파일: 알림 | `src/watch/notice.rs` |
+| 같은 파일: 채팅 기록, 서브에이전트 | `src/watch/session.rs`, `src/watch/subagents.rs` |
+| 같은 파일: 산출물의 흔적, 살아 있는 일 | `src/watch/artifacts.rs`, `src/watch/live.rs` |
+| 같은 파일: 작업자의 명령·지시문·실패 판별 | `src/watch/worker.rs` |
+| 같은 파일: `gather` | `src/watch/snapshot.rs` |
+| 같은 파일: `decide`와 상태 판정, 재개 사다리, 메시지 | `src/watch/verdict.rs`, `src/watch/ladder.rs`, `src/watch/message.rs` |
+| 같은 파일: 행동과 그 수행, `run_tick` | `src/watch/action.rs`, `src/watch/apply.rs`, `src/watch/tick.rs` |
+| 같은 파일: 훅이 읽고 쓰는 상태 | `src/watch/hooks.rs` |
+| 같은 파일: `watch` 명령 | `src/watch/commands.rs`, `src/watch/units.rs`, `src/watch/report.rs` |
+| 시험이 바꿔치던 `harness_process`, `transcript_held`, `process_age`, `cmd_hitl_open` | `src/watch/host.rs`의 `Host`(실행 파일은 언제나 `System`을 쓴다) |
+
+### 의도한 차이
+
+1. 행동 하나가 어떤 오류로 실패해도 그 tick의 `errors`에 남기고 나머지 행동과 원장 기록을 마친다. 원본은 네 가지 예외만 잡아, 예를 들어 `codex queue`의 stderr가 UTF-8이 아니면 tick이 종료 2로 끝나고 보내지 못한 메시지가 `pending`으로 남는다.
+2. 채팅 기록과 rollout에서 JSON 객체가 아닌 줄, 객체가 아닌 `payload`는 건너뛴다. 원본은 `AttributeError`로 tick이 실패한다.
+3. `watch.json`에서 종류가 틀린 값은 `watch.json: malformed`(종료 2)로 알린다. 원본은 그 값을 쓰는 곳의 예외로 끝난다.
+4. `watch.artifacts`를 훑는 동안 사라진 폴더는 건너뛴다.
+5. 타이머 unit과 cron 줄은 인터프리터와 스크립트 대신 `pm` 실행 파일의 절대 경로를 부른다(「의도한 변경」 1의 적용).
+
+그대로 옮긴 원본의 의심 결함 둘: `ACTIVE`가 빈 파일일 때 PostToolUse 훅의 실패 기록이 인스턴스가 아니라 `campaigns/watch.jsonl`에 남는다. `watch.artifacts`가 프로젝트 밖의 절대 경로면 모든 tick이 `ValueError`로 끝난다.
+
+### 시험 대응
+
+원본의 `tests/test_watch.py` 127건과 `tests/test_package.py`의 새 시험 1건 가운데 127건을 옮겼다. Rust 이름은 `test_`를 뗀 것이다. `tests/watch_host.rs`의 7건은 실행 파일 대신 라이브러리를 부르고, 기계의 답을 인자로 준다. Rust에만 있는 것은 `watch_setup::units_run_this_executable`이다. 실행 파일로 옮긴 120건의 기대값은 원본 실행기에 물려 확인했다.
+
+| 원본 묶음 | 시험 | 간 곳 | 비고 |
+|---|---|---|---|
+| ProgressTests | `blocked_text_does_not_stop` | `tests/watch_progress.rs` |  |
+| ProgressTests | `artifacts_give_progress_and_nothing_else_does` | `tests/watch_progress.rs` |  |
+| ProgressTests | `resumed_only_after_a_new_artifact` | `tests/watch_progress.rs` |  |
+| ProgressTests | `watch_runs_no_checks` | `tests/watch_progress.rs` |  |
+| ProgressTests | `metrics_idle_time` | `tests/watch_progress.rs` |  |
+| ProgressTests | `dry_run_writes_nothing` | `tests/package.rs` |  |
+| ProgressTests | `watch_follows_campaign_lifecycle` | `tests/watch_progress.rs` |  |
+| ProgressTests | `status_shows_watch_only_after_opting_in` | `tests/watch_progress.rs` |  |
+| LadderTests | `phantom_resume_escalates` | `tests/watch_progress.rs` |  |
+| LadderTests | `state_churn_is_not_progress` | `tests/watch_progress.rs` |  |
+| LadderTests | `worker_handles_gate_and_asks` | `tests/watch_progress.rs` |  |
+| LadderTests | `executor_failure_backs_off` | `tests/watch_progress.rs` | 대기 분을 되돌려 계산하지 않고 `retry_at`이 기대 시각과 같은지 본다 |
+| LadderTests | `auth_failure_is_not_retried` | `tests/watch_progress.rs` |  |
+| LadderTests | `hung_worker_and_silent_turn` | `tests/watch_progress.rs` |  |
+| LadderTests | `quiet_gate_is_not_killed` | `tests/watch_progress.rs` |  |
+| LadderTests | `registered_wait_silences_the_stop_hook` | `tests/watch_progress.rs` |  |
+| LadderTests | `phase_close_checks_the_attempt` | `tests/watch_progress.rs` |  |
+| ChatTests | `periodic_briefing_is_delivered_only_by_a_reply` | `tests/watch_chat.rs` |  |
+| ChatTests | `queue_exit_zero_is_not_delivery` | `tests/watch_chat.rs` |  |
+| ChatTests | `closed_window_is_not_queued` | `tests/watch_chat.rs` |  |
+| ChatTests | `user_interrupt_is_respected` | `tests/watch_chat.rs` |  |
+| ChatTests | `closed_mid_turn_resumes` | `tests/watch_chat.rs` |  |
+| ChatTests | `watch_pause_stops_only_the_resume` | `tests/watch_chat.rs` |  |
+| ChatTests | `single_writer` | `tests/watch_chat.rs` |  |
+| ChatTests | `claim_holds_the_campaign_until_the_turn_ends` | `tests/watch_chat.rs` |  |
+| ChatTests | `expired_claim_is_refused` | `tests/watch_chat.rs` |  |
+| ChatTests | `long_turn_gets_the_briefing_from_the_post_tool_hook` | `tests/watch_chat.rs` |  |
+| ChatTests | `listen_prints_the_message_for_a_claude_session` | `tests/watch_chat.rs` |  |
+| ChatTests | `worker_session_not_bound` | `tests/watch_chat.rs` |  |
+| FailureTests | `worker_without_a_harness_is_reported_once` | `tests/watch_progress.rs` |  |
+| FailureTests | `worker_command_per_harness` | `tests/watch_progress.rs` |  |
+| FailureTests | `gap_and_completion` | `tests/watch_progress.rs` |  |
+| StoppedChatTests | `interrupted_chat_gets_reports_only_and_stays_stopped` | `tests/watch_chat.rs` |  |
+| StoppedChatTests | `watch_resume_lifts_an_interrupt` | `tests/watch_chat.rs` |  |
+| StoppedChatTests | `watch_pause_refuses_claim_and_holds_the_stop_hook` | `tests/watch_chat.rs` |  |
+| WorkerControlTests | `pause_during_the_launch_stops_the_new_worker` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `a_hanging_queue_does_not_lose_the_worker` | `tests/watch_worker.rs` | `CALL_TIMEOUT_S` 1.5초 교체 대신 실제 20초를 기다린다 |
+| WorkerControlTests | `a_launch_that_times_out_is_asked_about_not_repeated` | `tests/watch_worker.rs` | `CALL_TIMEOUT_S` 1.5초 교체 대신 실제 20초를 기다린다 |
+| WorkerControlTests | `a_worker_that_cannot_be_stopped_keeps_the_campaign` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `weak_only_workers_are_handed_over` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `each_attempt_gets_its_own_budget_window` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `output_does_not_extend_the_phase_budget` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `sleep_gap_counts_for_no_clock` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `worker_handles_gate_and_asks_for_real` | `tests/watch_worker.rs` | `PM` 교체 없음: 이 실행 파일은 프로젝트 밖이라 명령이 절대 경로다 |
+| WorkerControlTests | `task_failure_text_is_not_an_executor_failure` | `tests/watch_worker.rs` |  |
+| WorkerControlTests | `claude_terminal_event_fields` | `tests/watch_worker.rs` | `failure_kind` 직접 호출 대신 작업자 출력을 두고 tick 뒤 `watch.json`의 `executor.kind`를 본다 |
+| WorkerControlTests | `artifact_clears_the_executor_backoff` | `tests/watch_worker.rs` |  |
+| PermissionTests | `codex_worker_may_write_the_campaign_target_and_git` | `tests/watch_worker.rs` |  |
+| PermissionTests | `wide_permission_needs_a_recorded_policy` | `tests/watch_worker.rs` |  |
+| PermissionTests | `install_warns_when_the_worker_may_not_write` | `tests/watch_worker.rs` |  |
+| NamespaceTests | `a_gate_in_an_unresolvable_namespace_is_not_dead` | `tests/watch_worker.rs` |  |
+| NamespaceTests | `host_pid_is_found_through_nspid` | `tests/watch_host.rs` | 다른 `/proc` 폴더를 `ProcTree`로 준다. 다시 쓰인 pid의 대조를 더했다 |
+| NamespaceTests | `records_carry_the_namespace` | `tests/watch_worker.rs` |  |
+| EvidenceTests | `doctor_ignores_other_sessions_and_earlier_bindings` | `tests/watch_setup.rs` | `hook_snippet` 직접 호출 대신 `init --apply --harness codex`가 쓴 파일 |
+| EvidenceTests | `doctor_timer_needs_an_active_unit` | `tests/watch_setup.rs` |  |
+| MessageTests | `a_dropped_message_leaves_no_outbox` | `tests/watch_chat.rs` |  |
+| MessageTests | `bind_and_pause_remove_the_outbox` | `tests/watch_chat.rs` |  |
+| MessageTests | `listen_prints_only_the_current_message` | `tests/watch_chat.rs` |  |
+| MessageTests | `failed_queue_keeps_the_briefing` | `tests/watch_chat.rs` |  |
+| MessageTests | `failed_notification_is_retried_and_shown` | `tests/watch_chat.rs` |  |
+| WriterTests | `a_claim_blocks_workers_when_the_turn_cannot_be_read` | `tests/watch_chat.rs` |  |
+| WriterTests | `an_open_turn_blocks_every_resume` | `tests/watch_chat.rs` |  |
+| WriterTests | `live_chat_without_artifacts_is_nudged_once_then_reported` | `tests/watch_chat.rs` |  |
+| HandOverTests | `a_crash_before_the_hitl_exists_is_retried` | `tests/watch_host.rs` | `Host::ask_person`이 기록 전에 실패한다. 이 판은 tick이 죽지 않고 `errors`에 남긴다(의도한 차이 1) |
+| HandOverTests | `a_crash_after_the_record_makes_no_second_hitl` | `tests/watch_host.rs` | `Host::ask_person`이 기록 뒤에 실패한다 |
+| OneWriterMessageTests | `the_briefing_beside_a_new_worker_is_report_only` | `tests/watch_chat.rs` |  |
+| OneWriterMessageTests | `a_queued_briefing_never_starts_work` | `tests/watch_chat.rs` |  |
+| CodexWindowTests | `a_sandbox_bound_window_is_judged_by_its_open_record` | `tests/watch_chat.rs` |  |
+| CodexWindowTests | `a_closed_window_with_an_open_turn_is_not_stuck` | `tests/watch_chat.rs` |  |
+| CodexWindowTests | `another_record_held_open_is_not_this_window` | `tests/watch_chat.rs` |  |
+| CodexWindowTests | `a_process_reaped_while_it_is_read_does_not_fail_the_tick` | `tests/watch_host.rs` | 파일 목록을 읽을 수 없고 이름은 사라진 프로세스를 다른 `/proc` 폴더에 둔다 |
+| CodexWindowTests | `a_sandboxed_observer_does_not_call_the_window_closed` | `tests/watch_host.rs` | 다른 `/proc` 폴더. `codex`와 보통 init의 대조를 더했다 |
+| IdleTests | `an_idle_chat_is_woken_after_one_tick_and_told_to_go_on` | `tests/watch_chat.rs` |  |
+| IdleTests | `a_short_conversation_is_left_alone` | `tests/watch_chat.rs` |  |
+| IdleTests | `an_open_claimed_turn_is_not_a_failed_chat` | `tests/watch_chat.rs` |  |
+| IdleTests | `empty_chat_resumes_climb_to_the_worker_and_the_person` | `tests/watch_chat.rs` |  |
+| IdleTests | `a_message_still_queued_is_waited_for_before_a_worker` | `tests/watch_chat.rs` |  |
+| IdleTests | `waiting_human_and_executor_down_stay_first` | `tests/watch_chat.rs` |  |
+| IdleTests | `many_items_idle_at_most_two_ticks_each` | `tests/watch_chat.rs` |  |
+| IdleTests | `replay_of_the_real_trial` | `tests/watch_chat.rs` |  |
+| SmallStateTests | `the_nudge_ends_with_the_turn` | `tests/watch_progress.rs` |  |
+| SmallStateTests | `an_artifact_from_a_person_reopens_the_chat_rung_only` | `tests/watch_progress.rs` |  |
+| WeakChatTests | `weak_only_chat_is_capped_over_twelve_hours` | `tests/watch_trials.rs` |  |
+| WeakChatTests | `a_chat_that_keeps_committing_is_never_penalised` | `tests/watch_trials.rs` |  |
+| WeakChatTests | `two_dry_items_send_later_ones_to_workers_until_a_person_delivers` | `tests/watch_trials.rs` |  |
+| ApprovedWorkTests | `messages_name_the_approved_plan_and_keep_the_mark_first` | `tests/watch_trials.rs` |  |
+| ApprovedWorkTests | `stop_hook_and_worker_prompt_say_the_same` | `tests/watch_trials.rs` |  |
+| ApprovedWorkTests | `running_and_failed_phases_say_to_do_the_work_first` | `tests/watch_trials.rs` |  |
+| WatchedStopHookTests | `a_live_watcher_takes_over_after_two_blocks_without_an_alert` | `tests/watch_trials.rs` |  |
+| WatchedStopHookTests | `without_a_live_watcher_the_cap_and_the_alert_stay` | `tests/watch_trials.rs` |  |
+| WatchedStopHookTests | `an_unusable_executor_is_not_a_live_watcher` | `tests/watch_trials.rs` |  |
+| WaitingChatTests | `a_turn_that_ends_on_a_registered_wait_is_not_dry` | `tests/watch_trials.rs` |  |
+| WaitingChatTests | `endless_waits_without_strong_progress_still_reach_a_worker` | `tests/watch_trials.rs` |  |
+| SecondTrialTests | `replay_of_the_second_trial` | `tests/watch_trials.rs` |  |
+| SubagentTests | `replay_of_the_fifth_trial_starts_no_worker` | `tests/watch_subagents.rs` |  |
+| SubagentTests | `without_a_holder_the_day_folders_since_the_binding_are_searched` | `tests/watch_host.rs` | `Host::transcript_held`가 모른다고 답한다 |
+| SubagentTests | `a_dead_subagent_does_not_hold_the_ladder` | `tests/watch_subagents.rs` |  |
+| SubagentTests | `a_resumed_claude_agent_counts_again` | `tests/watch_subagents.rs` | `claude_subagents` 직접 호출 대신 tick 뒤 `watch.json`의 `subagents`를 본다 |
+| SubagentTests | `a_delegated_chat_is_briefed_and_nudged_through_its_queue` | `tests/watch_subagents.rs` |  |
+| SubagentTests | `the_stop_hook_waits_for_the_subagents` | `tests/watch_subagents.rs` |  |
+| SubagentTests | `a_subagents_hooks_are_not_the_chats` | `tests/watch_subagents.rs` |  |
+| DeadWatcherAndPermissionTests | `the_stop_hook_ages_a_subagent_no_tick_has_tracked` | `tests/watch_subagents.rs` |  |
+| DeadWatcherAndPermissionTests | `a_subagent_waiting_for_permission_keeps_the_writer_and_tells_once` | `tests/watch_subagents.rs` |  |
+| DeadWatcherAndPermissionTests | `a_blocked_subagent_of_a_closed_or_ended_chat_does_not_count` | `tests/watch_subagents.rs` |  |
+| DeadWatcherAndPermissionTests | `a_window_opened_again_drops_the_subagents_of_the_old_one` | `tests/watch_subagents.rs` | `running_subagents` 직접 호출 대신 tick 뒤 `subagents`를 본다. `opened`가 null인 대조도 `watch.json`을 고쳐 돌린다. codex는 `transcript_held` 교체 대신 새 창이 기록들을 열어 둔다(day folder 갈래는 core 시험) |
+| DeadWatcherAndPermissionTests | `a_subagent_started_before_the_new_window_was_seen_counts` | `tests/watch_host.rs` | `Host::process_age`가 20분이라고 답한다. 훅 전체 대신 `refresh_binding`을 부른다 |
+| DeadWatcherAndPermissionTests | `a_dead_subagent_does_not_count_after_a_bind_without_a_process_number` | `tests/watch_subagents.rs` | `harness_process` 교체 대신 실제 상위 프로세스(`claude` 이름의 창) |
+| DeadWatcherAndPermissionTests | `a_dead_subagent_holds_an_older_window_only_for_the_phase_budget` | `tests/watch_subagents.rs` |  |
+| DeadWatcherAndPermissionTests | `a_reopened_window_reaches_a_worker` | `tests/watch_subagents.rs` | `harness_process` 교체 대신 실제 상위 프로세스(`claude` 이름의 창) |
+| DeadWatcherAndPermissionTests | `every_permission_wait_is_told` | `tests/watch_subagents.rs` |  |
+| DeadWatcherAndPermissionTests | `an_ended_wait_from_another_namespace_is_over` | `tests/watch_worker.rs` |  |
+| DeadWatcherAndPermissionTests | `a_running_wait_in_a_real_nested_namespace_is_found` | `tests/watch_worker.rs` | `wait_alive` 직접 호출 대신 `waits`에 넣고 tick의 `waiting-live`를 본다 |
+| DeadWatcherAndPermissionTests | `a_finished_campaign_keeps_its_last_tick_fresh` | `tests/watch_setup.rs` |  |
+| DeadWatcherAndPermissionTests | `a_late_answer_to_a_replaced_briefing_is_recorded` | `tests/watch_subagents.rs` |  |
+| ListenTests | `bind_reads_the_claude_session_id_from_the_environment` | `tests/watch_subagents.rs` |  |
+| ListenTests | `the_listener_is_asked_for_first_and_missed_aloud` | `tests/watch_subagents.rs` |  |
+| ListenTests | `an_unreadable_turn_releases_the_claim_without_artifacts` | `tests/watch_subagents.rs` |  |
+| CellChangeRecordTests | `refs_are_recorded_and_a_new_ref_overrides_a_no` | `tests/watch_setup.rs` |  |
+| CellChangeRecordTests | `after_a_no_only_the_ref_of_a_later_yes_counts` | `tests/watch_setup.rs` |  |
+| CellChangeRecordTests | `agy_is_not_told_to_set_a_policy_that_does_nothing` | `tests/watch_setup.rs` |  |
+| CompatibilityTests | `previous_pm_reads_a_new_instance` | — | 시험으로 옮기지 않음: 시험 안에서 이전 판 실행 파일을 얻을 길이 없다. 아래 「검사」의 한 번 한 확인으로 갈음 |
+| SetupTests | `doctor_reports_unproven_hook` | `tests/watch_setup.rs` | `hook_snippet` 직접 호출 대신 `init --apply --harness codex`가 쓴 파일 |
+| SetupTests | `hook_failure_is_recorded` | `tests/watch_setup.rs` |  |
+| SetupTests | `install_previews_then_writes_and_removes_units` | `tests/watch_setup.rs` |  |
+| DecisionTests | `cell_change_asks_and_others_continue` | `tests/watch_setup.rs` |  |
+| DecisionTests | `approval_closed_kinds` | `tests/watch_setup.rs` |  |
+| DecisionTests | `briefing_minutes_win_over_hours` | `tests/watch_setup.rs` |  |
+| DocumentedCommands | `commands_and_flags_of_the_skill_exist` | `tests/documented_commands.rs` | argparse 내부 대신 `pm`의 인자 오류 문구로 명령·옵션·선택지를 묻는다. `references/watch.md`와 1.5.0 SKILL.md는 c21이 쓰므로 `#[ignore]`를 붙였다. c21이 문서를 쓴 뒤 떼야 한다 |
+
+### 검사
+
+툴체인은 `RUSTUP_TOOLCHAIN=1.98.1`이다.
+
+| 검사 | 결과 |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` | 통과 |
+| `cargo test --locked` | 실패 2건, `#[ignore]` 1건, 나머지 통과. 실패는 `package::manifest_matches_tree`와 `package::install_smoke`이고 둘 다 `MANIFEST MISMATCH`다 |
+| 같은 트리의 사본에서 `package_manifest`로 매니페스트만 다시 쓰고 `cargo test --test package` | 14건 통과 |
+| 같은 사본에 원본의 `SKILL.md`·`references/watch.md`를 실행 명령만 바꿔 두고 `documented_commands`를 `--ignored`로 | 통과 |
+| 대조 도구 `run_parity.py`(1.5.0 실행기와 단계마다 종료 코드·stdout·파일 비교) | `PARITY-FAIL`: 119 사례 가운데 118 일치. 다른 하나는 `verify_plan_close_import` |
+| 대조 도구의 사본에서 PATH 폴더에 `tar`와 `gzip`만 더한 것 | `PARITY-PASS`(119 사례, 음성 대조 17/17) |
+| 2.4.0 실행 파일로 이 판이 쓴 인스턴스(`decisions`, `every_minutes`, `watch.json`)에 `status` | `ok: true`, 키 12개가 모두 이 판의 출력에도 있다 |
+
+`verify_plan_close_import`의 차이는 이번에 옮긴 기능이 아니다. 2.4.0부터 `tar`/`tar.gz` overlay를 외부 프로그램 `tar`와 `gzip`으로 읽는데, 대조 도구가 만든 PATH에 둘이 없다. 원본은 표준 라이브러리로 읽는다. 그래서 `tar`나 `gzip`이 없는 기계에서는 이 판의 `verify plan --overlay-ref <묶음>`이 종료 2로 끝난다.
