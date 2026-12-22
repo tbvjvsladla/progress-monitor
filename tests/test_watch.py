@@ -1268,6 +1268,164 @@ class SmallStateTests(unittest.TestCase):
         self.assertEqual((entry["chat_failed"], entry["noop"], entry["tries"]), (False, 1, 1))
 
 
+def commit(sb: Watch, name: str) -> None:
+    (sb.target / "alpha" / name).write_text("done\n", encoding="utf-8")
+    for command in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", name]):
+        subprocess.run(["git", "-C", str(sb.target), *command], check=True, capture_output=True)
+
+
+class ChatAgent:
+    """A Codex chat that claims every resume message, does `work` and ends its turn."""
+
+    def __init__(self, case: unittest.TestCase, work, worker_work=None):
+        self.sb = Watch(case, tick_minutes=5)
+        self.work, self.worker_work = work, worker_work
+        self.sb.bind()
+        self.sb.tick(0)
+        self.minute, self.seen, self.claims = 0, 0, []
+
+    def step(self) -> None:
+        sb = self.sb
+        self.minute += 5
+        sb.tick(self.minute)
+        messages = queued(sb)
+        if len(messages) > self.seen:
+            self.seen = len(messages)
+            attempt = sb.watch()["attempt"]
+            sb.turn("task_started")
+            sb.say("user", messages[-1])
+            sb.say("assistant", "on it")
+            if attempt and "watch claim" in messages[-1]:
+                sb.ok("watch", "claim", str(attempt["tick"]))
+                self.claims.append(attempt["identity"])
+                self.work(sb, len(self.claims))
+            sb.turn("task_complete")
+        if sb.watch()["worker"]:
+            if self.worker_work:
+                self.worker_work(sb, self.minute)
+            sb.finish_worker()
+
+
+def scratch(sb: Watch, count: int) -> None:
+    (sb.target / "alpha" / "notes.tmp").write_text("x" * count, encoding="utf-8")
+
+
+class WeakChatTests(unittest.TestCase):
+    def test_weak_only_chat_is_capped_over_twelve_hours(self):
+        agent = ChatAgent(self, scratch, scratch)
+        for _ in range(144):
+            agent.step()
+        sb = agent.sb
+        self.assertEqual(agent.claims, ["phase:a1/prepare"] * 3 + ["phase:a2/prepare"])
+        self.assertEqual(len(queued(sb)), 4)
+        self.assertEqual([h["kind"] for h in sb.events("hitl")], ["hang"] * 3)
+        self.assertEqual(len(sb.workers()), 9)
+
+    def test_a_chat_that_keeps_committing_is_never_penalised(self):
+        agent = ChatAgent(self, lambda sb, n: commit(sb, f"step-{n}.txt"))
+        for _ in range(144):
+            agent.step()
+        state = agent.sb.watch()
+        self.assertGreaterEqual(len(agent.claims), 40)
+        self.assertEqual((agent.sb.workers(), state["dry"], agent.sb.events("hitl")), ([], [], []))
+        self.assertEqual([e for e in state["ladder"].values() if e.get("chat_dry")], [])
+
+    def test_two_dry_items_send_later_ones_to_workers_until_a_person_delivers(self):
+        sb = Watch(self, tick_minutes=5)
+        sb.bind()
+        sb.tick(0)
+        state = sb.watch()
+        state["dry"] = ["phase:x/prepare", "phase:y/prepare"]
+        sb.write(sb.inst / "watch.json", state)
+        sb.tick(5)
+        self.assertEqual((len(sb.workers()), [m for m in queued(sb) if "watch claim" in m]), (1, []))
+        sb.finish_worker()
+        sb.tick(6)
+        commit(sb, "by-hand.txt")
+        sb.tick(7)
+        self.assertEqual(sb.watch()["dry"], [])
+
+
+class ApprovedWorkTests(unittest.TestCase):
+    def test_messages_name_the_approved_plan_and_keep_the_mark_first(self):
+        sb = Watch(self, tick_minutes=5)
+        plan = sb.read(sb.inst / "campaign.json")["plan_ref"]
+        sb.bind()
+        sb.tick(0)
+        sb.tick(5)
+        first = queued(sb)[-1].splitlines()[0]
+        self.assertTrue(first.startswith("[progress-monitor 점검 #2] "))
+        for part in (plan, "camp", "승인한 계획", "남은 일", "넓히거나 새로 승인하지 않는다"):
+            self.assertIn(part, first)
+
+    def test_stop_hook_and_worker_prompt_say_the_same(self):
+        sb = Watch(self)
+        plan = sb.read(sb.inst / "campaign.json")["plan_ref"]
+        text = json.dumps(sb.hook("s1", "claude"), ensure_ascii=False)
+        self.assertIn(f"승인한 계획({plan})의 남은 일", text)
+        sb.tick(0)
+        sb.tick(25)
+        self.assertIn(f"승인한 계획({plan})의 남은 일", " ".join(sb.workers()[0]))
+
+    def test_running_and_failed_phases_say_to_do_the_work_first(self):
+        sb = Watch(self)
+        sb.ok("phase", "start", "a1", "prepare")
+        item = sb.ok("status")["actionable"][0]
+        self.assertEqual(item["kind"], "phase-running")
+        self.assertIn("cell.md의 일을 실제로 수행해", item["text"])
+        self.assertIn("cell.md의 일을 실제로 수행해", json.dumps(sb.hook("s1", "claude"), ensure_ascii=False))
+        sb.tick(0)
+        sb.tick(25)
+        prompt = " ".join(sb.workers()[0])
+        self.assertIn("커밋한 뒤 닫는다", prompt)
+        self.assertIn("`phase close`부터 부르지 않는다", prompt)
+
+
+class WatchedStopHookTests(unittest.TestCase):
+    def releases_after(self, sb: Watch) -> int:
+        for count in range(10):
+            if sb.hook(SESSION, "codex") is None:
+                return count
+        return 10
+
+    def test_a_live_watcher_takes_over_after_two_blocks_without_an_alert(self):
+        sb = Watch(self)
+        sb.bind()
+        sb.tick(0)
+        self.assertEqual((self.releases_after(sb), sb.alerts()), (2, []))
+
+    def test_without_a_live_watcher_the_cap_and_the_alert_stay(self):
+        sb = Watch(self, tick_minutes=5)
+        sb.bind()
+        sb.tick(0)
+        sb.at(30)
+        self.assertEqual((self.releases_after(sb), len(sb.alerts())), (6, 1))
+
+
+class SecondTrialTests(unittest.TestCase):
+    def test_replay_of_the_second_trial(self):
+        """A chat that claims and only restates status: two items try it, the third goes to a worker."""
+        def worker_delivers(sb: Watch, minute: int) -> None:
+            kind, _, target = sb.watch()["worker"]["identity"].partition(":")
+            if kind != "phase":
+                return
+            cell, phase = target.split("/")
+            sb.ok("phase", "start", cell, phase)
+            sb.ok("phase", "close", cell, phase)
+
+        agent = ChatAgent(self, lambda sb, n: None, worker_delivers)
+        sb = agent.sb
+        self.assertIsNotNone(sb.hook(SESSION, "codex"))
+        self.assertIsNotNone(sb.hook(SESSION, "codex"))
+        self.assertIsNone(sb.hook(SESSION, "codex"))
+        self.assertEqual(sb.alerts(), [])
+        for _ in range(12):
+            agent.step()
+        self.assertEqual(len(agent.claims), 2)          # two items ended dry, later ones skip the chat
+        self.assertEqual(len(set(agent.claims)), 2)
+        self.assertGreaterEqual(len(sb.workers()), 3)
+
+
 class CompatibilityTests(unittest.TestCase):
     def test_previous_pm_reads_a_new_instance(self):
         old = subprocess.run(["git", "-C", str(HERE.parent), "show", "2cb73ca:scripts/pm.py"], capture_output=True,

@@ -3291,6 +3291,14 @@ def item_key(kind: str, cell: str = "", phase: str = "", group: str = "") -> str
     return "|".join((kind, cell, phase, group))
 
 
+DO_THE_WORK = "cell.md의 일을 실제로 수행해 산출물을 만들고, 대상이 바뀌었으면 커밋한 뒤 닫는다."
+
+
+def approved_work(camp: Campaign) -> str:
+    return (f"사용자가 캠페인을 열 때 승인한 계획({camp.decl.get('plan_ref')})의 남은 일이며, "
+            "그 범위를 넓히거나 새로 승인하지 않는다.")
+
+
 def actionable(camp: Campaign) -> list[dict]:
     """What the main agent can do without a person, in the order the skill gives."""
     items: list[dict] = []
@@ -3314,7 +3322,7 @@ def actionable(camp: Campaign) -> list[dict]:
     for cell in cells:
         for phase in camp.phases:
             if phases[cell["cell"]][phase]["state"] == "running" and not phase_problems(camp, cell, phase):
-                add(1, "phase-running", f"실행 중인 단계 {cell['cell']}/{phase}를 끝낸다",
+                add(1, "phase-running", f"실행 중인 단계 {cell['cell']}/{phase}를 끝낸다: {DO_THE_WORK}",
                     f"{pm} phase close {cell['cell']} {phase}", cell=cell["cell"], phase=phase,
                     started=phases[cell["cell"]][phase].get("started"),
                     retries=phases[cell["cell"]][phase].get("retries", 0))
@@ -3344,7 +3352,7 @@ def actionable(camp: Campaign) -> list[dict]:
     for cell in cells:
         for phase in camp.phases:
             if phases[cell["cell"]][phase]["state"] == "failed" and not phase_problems(camp, cell, phase):
-                add(5, "phase-failed", f"실패한 단계 {cell['cell']}/{phase}를 고쳐 다시 닫는다",
+                add(5, "phase-failed", f"실패한 단계 {cell['cell']}/{phase}를 고쳐 다시 닫는다: {DO_THE_WORK}",
                     f"{pm} phase close {cell['cell']} {phase}", cell=cell["cell"], phase=phase)
     for cell in cells:
         for phase in camp.phases:
@@ -3525,7 +3533,10 @@ def directive(pm: str, item: dict, count: int, retries: int) -> tuple[str, str]:
     spent = kind == "phase-running" and item.get("retries", 0) >= retries   # phase retry would be refused
     if count <= retries and not spent:
         if kind == "phase-running":
-            return "retry", (f"새 수행자로 다시 시작한다: {pm} phase retry {item['cell']} {item['phase']}")
+            return "retry", (f"새 수행자로 다시 시작한다: {pm} phase retry {item['cell']} {item['phase']} "
+                             f"그 뒤 {DO_THE_WORK}")
+        if kind == "phase-failed":
+            return "retry", f"{DO_THE_WORK} 닫는 명령: {item['command']}"
         return "retry", f"그 일을 한 번 더 시도한다: {item['command']}"
     if kind in ("phase-running", "review", "close", "fix", "phase-failed", "phase-start"):
         return "bypass", (f"이 cell을 멈추고 다음 일로 넘어간다: {pm} cell stop {item['cell']} --reason hang")
@@ -3635,11 +3646,13 @@ def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dic
     if monitor["released"]:
         camp.save_monitor(monitor)
         return None                                                    # rule 5
-    if monitor["blocks"] >= camp.budget("stop_block_cap"):
+    live = pm_watch.live_watcher(camp, session)
+    cap = camp.budget("stop_block_cap")
+    if monitor["blocks"] >= (min(cap, pm_watch.WATCHED_BLOCK_CAP) if live else cap):
         camp.emit("monitor-release", blocks=monitor["blocks"])
         monitor["released"] = True
         camp.save_monitor(monitor)
-        if pm_watch.watched(camp):
+        if pm_watch.watched(camp) and not live:          # a live watcher carries on by itself
             text = "종료 훅이 연속 차단 상한에 닿아 세션을 놓아주었다"
             state = pm_watch.load_state(camp)
             pm_watch.note_notice(state, text, pm_watch.notify(camp.dir, text))
@@ -3659,11 +3672,11 @@ def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dic
         camp.save_monitor(monitor)
         why = "시간 예산을 넘겼다" if overdue is not None else \
             ("같은 입력으로 실패한 검사를 다시 돌리려 했다" if refused else "상태 변화 없이 종료 시도가 이어졌다")
-        return {"mode": "block", "text": f"{head}: 정체다({why}, 이 항목 {count}회째). 항목: {item['text']}. "
+        return {"mode": "block", "text": f"{head}: {approved_work(camp)} 정체다({why}, 이 항목 {count}회째). 항목: {item['text']}. "
                                          f"지시: {text}"}
     camp.save_monitor(monitor)
     item = items[0]                                                    # rule 8
-    text = (f"{head}: 스스로 할 수 있는 일이 {len(items)}건 남아 있다. 다음 일: {item['text']}. "
+    text = (f"{head}: {approved_work(camp)} 스스로 할 수 있는 일이 {len(items)}건 남아 있다. 다음 일: {item['text']}. "
             f"명령: {item['command']}. 전체 목록은 {camp.pm} status로 본다.")
     due = briefing_due(camp)
     if due["hours"] or due.get("minutes"):

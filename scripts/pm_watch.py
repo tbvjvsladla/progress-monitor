@@ -43,6 +43,9 @@ ARTIFACT_EXCLUDED = ("cell.md", "journey.jsonl", "monitor.json", "briefing.md")
 QUIET_STATES = ("waiting-live", "user-stopped", "waiting-human", "complete")
 BRIEF_EVENTS = ("phase-close", "gate", "final")
 TRY_LIMIT = 3
+CHAT_LIMIT = 3          # chat resumes of one item that end without strong progress before a worker takes it
+DRY_ITEMS = 2           # different items in a row the chat ended dry on before later ones skip it
+WATCHED_BLOCK_CAP = 2   # stop-hook blocks without a state change when a live watcher takes over anyway
 IDLE_SLACK = 0.9          # a timer fires a little early or late; this much of a tick counts as one
 SANDBOX_INITS = ("bwrap", "codex")          # as pid 1: /proc shows the sandbox only, not the chat window
 PERMISSIONS = {"codex": ("read-only", "workspace-write", "danger-full-access"),
@@ -73,7 +76,7 @@ EMPTY_STATE = {
     "bound": None, "paused": None, "message": None, "attempt": None, "worker": None, "writer": None,
     "ladder": {}, "executor": None, "waits": [], "listener": None, "transcript": None, "brief_at": None,
     "events_seen": None, "notified": {}, "stalled_since": None, "last_delivery": None, "tick_minutes": None,
-    "attempt_floor": None, "idle": None, "nudge": None, "notices": [], "resumed_interrupts": 0,
+    "attempt_floor": None, "idle": None, "chat": None, "dry": [], "nudge": None, "notices": [], "resumed_interrupts": 0,
     "metrics": {"idle_seconds": 0.0, "stalls": 0, "recoveries": 0, "recovery_seconds": 0.0, "worker_runs": 0,
                 "worker_no_output": 0},
 }
@@ -501,7 +504,7 @@ def worker_command(camp: pm.Campaign, harness: str, prompt: str) -> list[str]:
 def worker_prompt(camp: pm.Campaign, item: dict, previous: str | None, attempts: dict) -> str:
     lines = [
         "너는 멈춘 캠페인의 할 일 하나를 이어받은 재개 작업자다. 이 글이 네가 받는 지시의 전부다.",
-        "자동 점검이 띄웠으며 새 승인이 아니다.",
+        opening({"campaign": {key: camp.decl.get(key) for key in ("id", "plan_ref")}}),
         "",
         f"- 캠페인 폴더: {camp.base}",
         f"- 실행기: {camp.pm}",
@@ -516,6 +519,7 @@ def worker_prompt(camp: pm.Campaign, item: dict, previous: str | None, attempts:
         "",
         "규칙",
         "- 이 할 일 하나만 한다. 단계, gate, 마지막 검증, 실패 원인 가르기 가운데 어느 것이든 끝까지 한다.",
+        f"- 단계 항목은 {pm.DO_THE_WORK} `phase close`부터 부르지 않는다.",
         "- gate의 재사용·덮임·재실행 거절과 cell 종류의 규칙을 그대로 따른다. 강제 재실행을 하지 않는다.",
         "- 통과한 단계를 다시 하지 않는다. 푸시하지 않는다.",
         "- 검토 항목은 대화 이력이 없는 새 맥락 검토로 수행한다.",
@@ -594,6 +598,7 @@ def gather(camp: pm.Campaign, state: dict, moment: str) -> dict:
               "identity": identity(item)} for item in pm.actionable(camp)]
     return {
         "now": moment,
+        "campaign": {key: camp.decl.get(key) for key in ("id", "plan_ref")},
         "config": config(camp),
         "items": items,
         "waiting": [{**{k: h.get(k) for k in ("cell", "group", "final", "question")}, "id": h["id"],
@@ -622,11 +627,18 @@ def channel_of(state: dict, snap: dict) -> str | None:
     return "listen" if snap["listener"] else None
 
 
+def opening(snap: dict) -> str:
+    """Whose work this is: the plan the person approved, said without speaking as the person."""
+    campaign = snap["campaign"]
+    return (f"사용자가 캠페인 {campaign['id']}을 열 때 승인한 계획({campaign['plan_ref']})의 남은 일을 잇는 자동 점검이다. "
+            "그 범위를 넓히거나 새로 승인하지 않는다.")
+
+
 def compose(state: dict, snap: dict, tick: int, resume: bool, channel: str, worker: bool) -> str:
     waiting = ", ".join(f"{h['id']}({h['kind']}) {h['question']}" for h in snap["waiting"]) or "없음"
     changes = ", ".join(state["changes"]) or "변화 없음"
     lines = [
-        f"[{MARK} #{tick}] 자동 점검이며 새 승인이 아니다.",
+        f"[{MARK} #{tick}] {opening(snap)}",
         f"상태: {state['state']} ({state['reason']})",
         f"마지막 진척: {state['progress_at'] or '확인된 산출물 없음'}",
         f"직전 브리핑 뒤 변화: {changes}",
@@ -687,6 +699,8 @@ def account_progress(state: dict, snap: dict) -> tuple[bool, bool]:
             state["stalled_since"] = None
     if strong:
         state["strong_at"] = moment
+        if not state["worker"]:          # the chat or a person delivers again
+            state["dry"] = []
     if elapsed > 2 * snap["config"]["tick_s"]:
         state["changes"] = [*state["changes"], f"점검 공백 {int(elapsed // 60)}분"][-20:]
     return artifact, bool(strong)
@@ -728,6 +742,37 @@ def claimed_turn_open(state: dict, session: dict | None) -> bool:
     attempt, writer = state["attempt"], state["writer"]
     return bool(attempt and writer and session) and writer["tick"] == attempt["tick"] \
         and session["turn"] == "open" and session["alive"] is not False
+
+
+def close_chat(state: dict) -> None:
+    """Count how a chat resume ended: without strong progress it is held against the item and the chat."""
+    chat, state["chat"] = state["chat"], None
+    key = chat["identity"]
+    if chat["strong"]:
+        state["ladder"].pop(key, None)
+        state["dry"] = []
+        return
+    entry = ladder_entry(state, key)
+    entry["chat_dry"] = entry.get("chat_dry", 0) + 1
+    if key not in state["dry"]:
+        state["dry"].append(key)
+
+
+def settle_chat(state: dict, snap: dict, strong: bool) -> None:
+    """Follow a chat resume to the end of its turn; weak artifacts on the way do not end the account."""
+    chat, session = state["chat"], snap["session"]
+    if not chat:
+        return
+    chat["strong"] = chat["strong"] or strong
+    if not session or session["alive"] is False or session["turn"] == "interrupted":
+        state["chat"] = None          # a closed or stopped window says nothing about the work
+        return
+    delivered = (state["last_delivery"] or {}).get("tick") == chat["tick"]
+    over = (chat["claimed"] or delivered) and session["turn"] == "idle"
+    period = snap["config"]["period_s"] or snap["config"]["stall_s"]
+    working = chat["claimed"] and session["turn"] == "open"
+    if over or (not working and seconds_between(chat["at"], snap["now"]) >= period):
+        close_chat(state)
 
 
 def judge_attempt(state: dict, snap: dict, artifact: bool, strong: bool, actions: list) -> bool:
@@ -940,8 +985,12 @@ def plan_resume(state: dict, snap: dict, tick: int, actions: list) -> bool:
         return False          # the chat is about to run a queued message
     state["state"], state["reason"] = "resume-requested", "재개를 요청했고 새 산출물은 아직 없다"
     state["attempt_floor"] = moment          # each attempt gets its own full budget window
-    if channel and not entry["chat_failed"] and not pending:
+    wake = not entry["chat_failed"] and entry.get("chat_dry", 0) < CHAT_LIMIT and len(state["dry"]) < DRY_ITEMS
+    if channel and wake and not pending:
+        if state["chat"]:
+            close_chat(state)
         state["attempt"] = {"rung": "chat", "identity": key, "tick": tick, "at": moment}
+        state["chat"] = {"identity": key, "tick": tick, "at": moment, "claimed": False, "strong": False}
         return True
     harness = session["harness"] if session else None
     actions.append({"type": "start-worker", "identity": key, "item": item, "previous": entry["previous"],
@@ -999,6 +1048,7 @@ def decide(prior: dict, snap: dict) -> tuple[dict, list[dict]]:
             and seconds_between(writer["since"], moment) >= snap["config"]["budget_s"]
         if gone or unseen:
             state["writer"] = None
+    settle_chat(state, snap, strong and not state["worker"])
     resumed = judge_attempt(state, snap, artifact, strong, actions)
     known = {item["identity"] for item in snap["items"]}
     active = (state["attempt"] or state["worker"] or {}).get("identity")
@@ -1089,6 +1139,8 @@ def undo_message(state: dict, action: dict) -> None:
     if state["message"] and state["message"]["tick"] == action["tick"]:
         state["message"] = None
         state.update(action["undo"])
+    if state["chat"] and state["chat"]["tick"] == action["tick"]:
+        state["chat"] = None
     attempt = state["attempt"]
     if attempt and attempt["rung"] == "chat" and attempt["tick"] == action["tick"]:
         ladder_entry(state, attempt["identity"])["chat_failed"] = True
@@ -1291,6 +1343,17 @@ def refresh_binding(camp: pm.Campaign, payload: dict) -> None:
         save_state(camp, state)
 
 
+def live_watcher(camp: pm.Campaign, session: str) -> bool:
+    """True when ticks are arriving for this chat session, so the watcher takes over once it stops."""
+    if not watched(camp):
+        return False
+    state = load_state(camp)
+    bound, last = state["bound"], state["last_tick"]
+    if not bound or bound["session"] != session or state["paused"] or not last:
+        return False
+    return seconds_between(last, pm.stamp()) <= 2 * config(camp)["tick_s"]
+
+
 def stop_hook_holds(camp: pm.Campaign) -> bool:
     """True while the stop hook must stay quiet: live work, a worker, or a person who stopped the chat."""
     moment = pm.stamp()
@@ -1350,7 +1413,7 @@ def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
     with camp.lock():
         state = load_state(camp)
         state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
-                     resumed_interrupts=0)
+                     resumed_interrupts=0, chat=None, dry=[])
         save_state(camp, state)
         drop_outbox(camp)
         monitor = camp.monitor()
@@ -1382,7 +1445,7 @@ def on_pause(camp: pm.Campaign) -> None:
         error = stop_unit(state["worker"]["unit"])
         if error:
             raise pm.Refused("worker-not-stopped", error=error)
-    state.update(worker=None, attempt=None, writer=None, message=None, nudge=None, idle=None)
+    state.update(worker=None, attempt=None, writer=None, message=None, nudge=None, idle=None, chat=None)
     save_state(camp, state)
     drop_outbox(camp)
 
@@ -1412,6 +1475,8 @@ def cmd_claim(camp: pm.Campaign, args: argparse.Namespace) -> dict:
                 or seconds_between(attempt["at"], pm.stamp()) >= valid_for:
             raise pm.Refused("claim-expired", tick=args.tick)
         state["writer"] = {"kind": "chat", "tick": args.tick, "since": pm.stamp()}
+        if state["chat"] and state["chat"]["tick"] == args.tick:
+            state["chat"]["claimed"] = True
         save_state(camp, state)
     return {"ok": True, "writer": "chat", "tick": args.tick}
 
@@ -1477,7 +1542,7 @@ def cmd_resume_watch(camp: pm.Campaign, args: argparse.Namespace) -> dict:
         if bound:
             session = read_session(bound["harness"], bound.get("transcript"), None)
             state["resumed_interrupts"] = session["interrupts"]
-        state.update(paused=None, executor=None, ladder={}, floor=pm.stamp(), idle=None)
+        state.update(paused=None, executor=None, ladder={}, floor=pm.stamp(), idle=None, chat=None, dry=[])
         save_state(camp, state)
     ledger(camp.dir, {"watch": "resumed", "reason": args.reason})
     return {"ok": True, "watch": "resumed"}
@@ -1646,7 +1711,8 @@ def status_block(camp: pm.Campaign) -> dict:
         "next_tick": pm.stamp(last + timedelta(seconds=interval)) if last else None,
         "progress_at": state["progress_at"], "worker": state["worker"],
         "resume": attempt["rung"] if attempt else None, "ladder": {
-            k: {"noop": v["noop"], "tries": v["tries"], "chat_failed": v["chat_failed"]}
+            k: {"noop": v["noop"], "tries": v["tries"], "chat_failed": v["chat_failed"],
+                "chat_dry": v.get("chat_dry", 0)}
             for k, v in state["ladder"].items()},
         "message": {k: state["message"][k] for k in ("tick", "kind", "channel", "status")}
         if state["message"] else None,
