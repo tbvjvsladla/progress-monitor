@@ -40,7 +40,7 @@ metadata:
 
 1. 브리핑 주기(분)는 `open --briefing-every-minutes <분>`으로 준다.
 2. `watch bind --harness codex|claude|agy`로 브리핑을 받을 채팅을 묶는다. Claude Code·agy는 `--session <id>`도 준다.
-3. `watch install`로 만들 것을 보고 `watch install --apply`로 타이머를 만든다.
+3. `watch install`로 만들 것을 보고 `watch install --apply`로 타이머를 만든다. 타이머는 `watch tick`을 불러 점검한다.
 4. Claude Code·agy는 `watch listen`을 백그라운드 명령으로 띄운다.
 5. `watch doctor`를 부른다. 첫 브리핑 뒤에 다시 부르고, `unproven`으로 남는 항목은 사용자에게 알린다.
 
