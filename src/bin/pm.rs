@@ -9,7 +9,7 @@ fn main() {
         .skip(1)
         .map(|a| progress_monitor::jsonio::mark(&a.to_string_lossy()))
         .collect();
-    let hook = argv.iter().any(|a| a == "stop-hook");
+    let hook = progress_monitor::cli::names_hook(&argv);
     let command = move || {
         if hook {
             // The hook must end with 0 whatever happens, even when its output cannot be written.

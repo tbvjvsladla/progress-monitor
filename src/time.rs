@@ -4,6 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::error::{PmError, Res};
 use crate::jsonio::Unit;
 
 const US_PER_SEC: i64 = 1_000_000;
@@ -15,6 +16,31 @@ pub struct Moment {
     pub utc_us: i64,
     /// UTC offset in microseconds.
     pub offset_us: i64,
+}
+
+impl Moment {
+    /// This moment shifted by `us` microseconds, in the same UTC offset.
+    pub fn plus_us(self, us: i64) -> Moment {
+        Moment {
+            utc_us: self.utc_us + us,
+            ..self
+        }
+    }
+
+    fn local_day(self) -> i64 {
+        (self.utc_us + self.offset_us).div_euclid(US_PER_DAY)
+    }
+
+    /// Calendar days from `earlier` to this moment, each in its own offset.
+    pub fn days_after(self, earlier: Moment) -> i64 {
+        self.local_day() - earlier.local_day()
+    }
+
+    /// `YYYY/MM/DD` of the calendar day `shift` days from this moment's own.
+    pub fn day_folder(self, shift: i64) -> String {
+        let (y, m, d) = civil_from_days(self.local_day() + shift);
+        format!("{y:04}/{m:02}/{d:02}")
+    }
 }
 
 impl PartialEq for Moment {
@@ -29,14 +55,31 @@ impl PartialOrd for Moment {
     }
 }
 
-pub fn now() -> Moment {
+/// The present time; `PM_NOW` (an ISO time with a zone) fixes it for tests and replays.
+pub fn now() -> Res<Moment> {
+    if let Some(fixed) = std::env::var_os("PM_NOW").filter(|text| !text.is_empty()) {
+        return fixed
+            .to_str()
+            .and_then(parse_time)
+            .ok_or_else(|| PmError::usage("PM_NOW must be an ISO time with a time zone"));
+    }
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    Moment {
+    Ok(Moment {
         utc_us: since.as_micros() as i64,
         offset_us: 0,
-    }
+    })
+}
+
+/// `timedelta.total_seconds()`: the microseconds over 10**6, rounded once.
+/// (`us as f64 / 1e6` rounds twice beyond 2**53 microseconds.)
+pub fn total_seconds(us: i64) -> f64 {
+    let sign = if us < 0 { "-" } else { "" };
+    let us = us.unsigned_abs();
+    format!("{sign}{}.{:06}", us / 1_000_000, us % 1_000_000)
+        .parse()
+        .expect("a sign, digits, a point and six digits read as a float")
 }
 
 /// Days since the epoch to (year, month, day), proleptic Gregorian.
@@ -104,8 +147,8 @@ pub fn stamp(moment: Moment) -> String {
     out
 }
 
-pub fn stamp_now() -> String {
-    stamp(now())
+pub fn stamp_now() -> Res<String> {
+    Ok(stamp(now()?))
 }
 
 /// How a timestamp text reads.
@@ -406,10 +449,10 @@ const INT_TOO_LARGE: &str = "OverflowError: int too large to convert to C int";
 
 /// `timedelta(<unit>=value)` for a JSON number: an int beyond i128 is still an
 /// int to the baseline (too large for a C int), not the float it is held as.
-pub fn timedelta_of(value: &serde_json::Value, unit_us: i64) -> crate::error::Res<i128> {
+pub fn timedelta_of(value: &serde_json::Value, unit_us: i64) -> Res<i128> {
     let amount = crate::py::num(value)?;
     if crate::py::is_int(value) && matches!(amount, crate::py::Num::Float(_)) {
-        return Err(crate::error::PmError::Internal(INT_TOO_LARGE.into()));
+        return Err(PmError::Internal(INT_TOO_LARGE.into()));
     }
     timedelta_us(amount, unit_us)
 }
@@ -417,8 +460,7 @@ pub fn timedelta_of(value: &serde_json::Value, unit_us: i64) -> crate::error::Re
 /// `timedelta(<unit>=amount)` in microseconds, `unit_us` microseconds per unit,
 /// with the constructor's errors: a non-finite float, more days than a C int
 /// holds, or more than 999999999 days.
-pub fn timedelta_us(amount: crate::py::Num, unit_us: i64) -> crate::error::Res<i128> {
-    use crate::error::PmError;
+pub fn timedelta_us(amount: crate::py::Num, unit_us: i64) -> Res<i128> {
     use crate::py::Num;
     let too_large = || PmError::Internal(INT_TOO_LARGE.into());
     let total: i128 = match amount {
@@ -478,6 +520,27 @@ pub fn seconds_between(start: Moment, end: Moment) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seconds_are_rounded_once() {
+        assert_eq!(total_seconds(9_007_199_254_740_993), 9_007_199_254.740_993);
+        assert_ne!(
+            9_007_199_254_740_993_i64 as f64 / 1e6,
+            9_007_199_254.740_993
+        );
+        assert_eq!(total_seconds(-1), -0.000_001);
+        assert_eq!(total_seconds(0), 0.0);
+    }
+
+    #[test]
+    fn a_day_is_the_one_of_the_offset_it_was_read_with() {
+        let late = parse_time("2026-12-31T20:00:00+09:00").unwrap();
+        assert_eq!(late.day_folder(0), "2026/12/31");
+        assert_eq!(late.day_folder(1), "2027/01/01");
+        let early = parse_time("2026-03-01T01:00:00+09:00").unwrap();
+        assert_eq!(early.day_folder(-1), "2026/02/28");
+        assert_eq!(late.days_after(early), 305);
+    }
 
     #[test]
     fn round_trip_and_offsets() {

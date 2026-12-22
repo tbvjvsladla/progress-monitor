@@ -1866,7 +1866,7 @@ pub fn create_verify_plan(
         ("schema_version", Value::from(SCHEMA)),
         ("cell", Value::from(cell_name)),
         ("n", Value::from(plan_n)),
-        ("created", Value::from(stamp_now())),
+        ("created", Value::from(stamp_now()?)),
         ("source_commit", Value::from(src_commit.as_str())),
         ("harness_commit", Value::from(hrn_commit.as_str())),
         ("full", Value::Bool(opts.full)),
@@ -2573,7 +2573,7 @@ pub fn close_verify_run(
         ("other_pass_equiv", Value::from(cnt_equiv)),
     ]));
     let cell_result = aggregate_verify_result(&receipt_items, &extra_items, &pass_equiv);
-    let ended_at = stamp_now();
+    let ended_at = stamp_now()?;
     let receipt_overlay = match plan_overlay {
         Some(ov) => ov,
         None if !arm_overlay_rec.is_empty() => {
@@ -2966,7 +2966,7 @@ pub fn cmd_receipts_import(camp: &mut Campaign, args: &Args) -> Out {
     }
     let item_count = imported_items.len();
     let cell_result = aggregate_verify_result(&imported_items, &[], &pass_equiv);
-    let ended_at = stamp_now();
+    let ended_at = stamp_now()?;
     let overlay_val = if arm_overlay_rec.is_empty() {
         Value::Null
     } else {

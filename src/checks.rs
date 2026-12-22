@@ -8,10 +8,11 @@ use serde_json::Value;
 use crate::campaign::{Campaign, Fingerprint};
 use crate::error::{PmError, Res};
 use crate::jsonio::write_json;
-use crate::proc::{alive, execute};
+use crate::proc::{alive, execute, ProcTree};
 use crate::py::{
-    eq_str, list_or_empty, need, obj, opt_truthy, plus_one, py_eq, py_str, truthy, Num, Obj,
+    eq_str, list_or_empty, need, num, obj, opt_truthy, plus_one, py_eq, py_str, truthy, Num, Obj,
 };
+use crate::time::{now, parse_time, total_seconds};
 use crate::{FINAL, SCHEMA};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -567,10 +568,52 @@ pub fn member_attempts(camp: &mut Campaign, group: &str) -> Res<Obj> {
     Ok(out)
 }
 
-pub fn running_elsewhere(gate: &Obj) -> bool {
-    let me = Value::from(std::process::id());
-    opt_truthy(gate.get("started"))
-        && !opt_truthy(gate.get("ended"))
-        && !py_eq(gate.get("pid").unwrap_or(&Value::Null), &me)
-        && alive(gate.get("pid"))
+/// Whether another process is running this gate's checks.
+pub fn running_elsewhere(gate: &Obj) -> Res<bool> {
+    if !opt_truthy(gate.get("started")) || opt_truthy(gate.get("ended")) {
+        return Ok(false);
+    }
+    let processes = ProcTree::default();
+    let namespace = gate.get("pid_ns").and_then(Value::as_str).unwrap_or("");
+    if namespace.is_empty() || processes.pid_namespace()?.as_deref() == Some(namespace) {
+        let me = Value::from(std::process::id());
+        return Ok(!py_eq(gate.get("pid").unwrap_or(&Value::Null), &me) && alive(gate.get("pid")));
+    }
+    if let Some(running) = processes.record_alive(Some(gate))? {
+        return Ok(running);
+    }
+    // cannot tell: it counts as running until its checks' time limit is over
+    let started = gate
+        .get("started")
+        .and_then(Value::as_str)
+        .and_then(parse_time);
+    let Some(started) = started else {
+        return Ok(false);
+    };
+    let limit = gate.get("limit_s").map_or(Ok(Num::Int(0)), num)?;
+    let elapsed = total_seconds(now()?.utc_us - started.utc_us);
+    Ok(limit.ge(Num::Float(elapsed)))
+}
+
+/// The time limits of these checks together; the budget of one check when they have none.
+pub fn check_limit(camp: &Campaign, names: &[String]) -> Res<Num> {
+    let budget = camp.budget("check_timeout_s");
+    let mut limit = Num::Int(0);
+    for name in names {
+        limit = limit.plus(match camp.check(name)?.get("timeout_s") {
+            Some(own) if truthy(own) => num(own)?,
+            _ => budget,
+        });
+    }
+    Ok(if limit.as_f64() == 0.0 { budget } else { limit })
+}
+
+/// What a starting gate records about itself, so that another process can tell whether it still runs.
+pub fn run_record(camp: &Campaign, names: &[String]) -> Res<Obj> {
+    let namespace = ProcTree::default().pid_namespace()?;
+    Ok(obj([
+        ("pid", Value::from(std::process::id())),
+        ("pid_ns", namespace.map_or(Value::Null, Value::from)),
+        ("limit_s", check_limit(camp, names)?.to_value()),
+    ]))
 }

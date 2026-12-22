@@ -18,7 +18,7 @@ pub const IGNORE_HINT: [&str; 3] = [
     "!campaigns/_template/",
 ];
 
-fn hook_file(harness: &str) -> &'static str {
+pub fn hook_file(harness: &str) -> &'static str {
     match harness {
         "claude" => ".claude/settings.local.json",
         "agy" => ".agents/hooks.json",
@@ -47,7 +47,7 @@ fn relative_from_dir(target: &Path, base: &Path) -> Option<String> {
     Some(crate::jsonio::path_text(&out))
 }
 
-/// The Stop hook entry for one harness, pointing at this executable.
+/// The hook entries for one harness, pointing at this executable.
 pub fn hook_snippet(paths: &Paths, harness: &str) -> Value {
     if harness == "agy" {
         let rel = if paths.exe.strip_prefix(&paths.repo).is_ok() {
@@ -60,12 +60,16 @@ pub fn hook_snippet(paths: &Paths, harness: &str) -> Value {
         return serde_json::json!({TOOL: {"Stop": [{"type": "command", "command": command, "timeout": 30}]}});
     }
     let rel = paths.pm_command();
-    let command = if harness == "claude" {
-        format!("\"${{CLAUDE_PROJECT_DIR}}/{rel}\" stop-hook --harness claude")
+    let program = if harness == "claude" {
+        format!("\"${{CLAUDE_PROJECT_DIR}}/{rel}\"")
     } else {
-        format!("{rel} stop-hook --harness codex")
+        rel
     };
-    serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": 30}]}]}})
+    let entry = |hook: &str| {
+        let command = format!("{program} {hook} --harness {harness}");
+        serde_json::json!([{"hooks": [{"type": "command", "command": command, "timeout": 30}]}])
+    };
+    serde_json::json!({"hooks": {"Stop": entry("stop-hook"), "PostToolUse": entry("post-tool-hook")}})
 }
 
 /// Every path under `dir` (directory links are not entered), as relative components.
@@ -81,6 +85,12 @@ fn walk(dir: &Path, prefix: &mut Vec<OsString>, out: &mut Vec<Vec<OsString>>) {
         }
         prefix.pop();
     }
+}
+
+/// Whether the hook file calls this hook for this harness.
+pub fn names_hook(path: &Path, hook: &str, harness: &str) -> Res<bool> {
+    let bytes = fs::read(path).map_err(|e| PmError::os(&e))?;
+    Ok(String::from_utf8_lossy(&bytes).contains(&format!("{hook} --harness {harness}")))
 }
 
 fn shown(paths: &Paths, path: &Path) -> String {
@@ -131,7 +141,6 @@ pub fn cmd_init(base: &Path, paths: &Paths, harness: &str, apply: bool) -> Res<O
         let file = hook_file(h);
         let path = paths.repo.join(file);
         let snippet = hook_snippet(paths, h);
-        let marker = format!("stop-hook --harness {h}");
         let state = if !path.exists() {
             if apply {
                 if let Some(parent) = path.parent() {
@@ -142,30 +151,34 @@ pub fn cmd_init(base: &Path, paths: &Paths, harness: &str, apply: bool) -> Res<O
             } else {
                 "would-create"
             }
+        } else if names_hook(&path, "stop-hook", h)? {
+            "present"
         } else {
-            let bytes = fs::read(&path).map_err(|e| PmError::os(&e))?;
-            if String::from_utf8_lossy(&bytes).contains(&marker) {
-                "present"
-            } else {
-                "exists-not-modified"
-            }
+            "exists-not-modified"
         };
-        if state == "exists-not-modified" {
-            manual.push(file.to_string());
-        }
-        hooks.push(Value::Object(obj([
+        let mut entry = obj([
             ("harness", Value::from(h)),
             ("file", Value::from(file)),
             ("state", Value::from(state)),
-            (
-                "snippet",
-                if state == "exists-not-modified" {
-                    snippet
-                } else {
-                    Value::Null
-                },
-            ),
-        ])));
+        ]);
+        let mut incomplete = state == "exists-not-modified";
+        if h != "agy" {
+            let post_tool = match state {
+                "created" | "would-create" => state,
+                _ if names_hook(&path, "post-tool-hook", h)? => "present",
+                _ => "missing",
+            };
+            entry.insert("post_tool".into(), Value::from(post_tool));
+            incomplete |= post_tool == "missing";
+        }
+        entry.insert(
+            "snippet".into(),
+            if incomplete { snippet } else { Value::Null },
+        );
+        if incomplete {
+            manual.push(file.to_string());
+        }
+        hooks.push(Value::Object(entry));
     }
     let mut next = Vec::new();
     if !apply {
@@ -173,7 +186,7 @@ pub fn cmd_init(base: &Path, paths: &Paths, harness: &str, apply: bool) -> Res<O
     }
     if !manual.is_empty() {
         next.push(format!(
-            "기존 파일은 고치지 않았다. snippet의 Stop 항목을 직접 더한다: {}",
+            "기존 파일은 고치지 않았다. snippet의 빠진 항목을 직접 더한다: {}",
             manual.join(", ")
         ));
     }

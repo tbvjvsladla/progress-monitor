@@ -210,6 +210,19 @@ fn joined(items: &[Value]) -> Res<String> {
     Ok(texts.join(", "))
 }
 
+pub const DO_THE_WORK: &str =
+    "cell.md의 일을 실제로 수행해 산출물을 만들고, 대상이 바뀌었으면 커밋한 뒤 닫는다.";
+
+/// Whose work the remaining items are: the plan the person approved when opening the campaign.
+pub fn approved_work(camp: &Campaign) -> String {
+    format!(
+        "사용자가 캠페인을 열 때 승인한 계획({})의 남은 일이며, 그 범위를 넓히거나 새로 승인하지 않는다.",
+        camp.decl
+            .get("plan_ref")
+            .map_or("None".to_string(), py_str)
+    )
+}
+
 /// What the main agent can do without a person, in the order the skill gives.
 pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
     let mut items = Items { list: Vec::new() };
@@ -273,7 +286,7 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
                 items.add(
                     1,
                     "phase-running",
-                    format!("실행 중인 단계 {name}/{phase}를 끝낸다"),
+                    format!("실행 중인 단계 {name}/{phase}를 끝낸다: {DO_THE_WORK}"),
                     format!("{pm} phase close {name} {phase}"),
                     vec![
                         ("cell", Value::from(name.as_str())),
@@ -365,7 +378,7 @@ pub fn actionable(camp: &mut Campaign) -> Res<Vec<Obj>> {
                 items.add(
                     5,
                     "phase-failed",
-                    format!("실패한 단계 {name}/{phase}를 고쳐 다시 닫는다"),
+                    format!("실패한 단계 {name}/{phase}를 고쳐 다시 닫는다: {DO_THE_WORK}"),
                     format!("{pm} phase close {name} {phase}"),
                     vec![
                         ("cell", Value::from(name.as_str())),
@@ -448,19 +461,37 @@ pub fn briefing_due(camp: &mut Campaign) -> Res<Obj> {
         Some(i) => utc_of(&events[i]),
         None => opened.and_then(utc_of),
     };
-    let mut by_hours = false;
-    if let Some(hours @ Value::Number(_)) = briefing.get("every_hours") {
-        if num(hours)?.gt(Num::Int(0)) {
-            if let Some(anchor) = anchor {
-                let budget = crate::time::timedelta_of(hours, 3_600_000_000)?;
-                by_hours = i128::from(now().utc_us - anchor.utc_us) >= budget;
-            }
-        }
+    let past = |period: &Value, unit_us: i64| -> Res<bool> {
+        let Some(anchor) = anchor else {
+            return Ok(false);
+        };
+        let budget = crate::time::timedelta_of(period, unit_us)?;
+        Ok(i128::from(now()?.utc_us - anchor.utc_us) >= budget)
+    };
+    if let Some(minutes) = positive(briefing.get("every_minutes"))? {
+        // minutes win over hours
+        return Ok(obj([
+            ("on_phase", Value::Bool(on_phase)),
+            ("hours", Value::Bool(false)),
+            ("minutes", Value::Bool(past(minutes, 60_000_000)?)),
+        ]));
     }
+    let by_hours = match positive(briefing.get("every_hours"))? {
+        Some(hours) => past(hours, 3_600_000_000)?,
+        None => false,
+    };
     Ok(obj([
         ("on_phase", Value::Bool(on_phase)),
         ("hours", Value::Bool(by_hours)),
     ]))
+}
+
+/// A declared number above zero; any other value sets no period.
+pub fn positive(value: Option<&Value>) -> Res<Option<&Value>> {
+    match value {
+        Some(value @ Value::Number(_)) => Ok(num(value)?.gt(Num::Int(0)).then_some(value)),
+        _ => Ok(None),
+    }
 }
 
 pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
@@ -581,13 +612,7 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
         Vec::new()
     };
     let monitor = camp.monitor()?;
-    let actionable: Vec<Value> = actionable(camp)?
-        .into_iter()
-        .map(|mut item| {
-            item.shift_remove("key");
-            Value::Object(item)
-        })
-        .collect();
+    let actionable = crate::decisions::public_actionable(camp)?;
     let waiting: Vec<Value> = camp
         .hitls()?
         .into_iter()
@@ -601,7 +626,12 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
         })
         .collect();
     let briefing = briefing_due(camp)?;
-    Ok(obj([
+    let mut status = Obj::new();
+    if crate::watch::state::watched(camp) {
+        let watch = crate::watch::report::status_block(camp)?;
+        status.insert("watch".into(), Value::Object(watch));
+    }
+    status.extend(obj([
         ("ok", Value::Bool(true)),
         (
             "campaign",
@@ -627,7 +657,7 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
             ])),
         ),
         ("stale", Value::Array(stale_all)),
-        ("actionable", Value::Array(actionable)),
+        ("actionable", actionable),
         ("waiting", Value::Array(waiting)),
         ("briefing_due", Value::Object(briefing)),
         (
@@ -638,7 +668,8 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
                 ("released", monitor["released"].clone()),
             ])),
         ),
-    ]))
+    ]));
+    Ok(status)
 }
 
 fn strings(items: &[String]) -> Value {
@@ -722,7 +753,8 @@ pub fn build_metrics(camp: &mut Campaign) -> Res<Obj> {
     for (n, c) in names.iter().zip(counts) {
         count_map.insert((*n).to_string(), Value::from(c));
     }
-    Ok(obj([
+    let mut metrics = crate::watch::report::metrics_block(camp)?;
+    metrics.extend(obj([
         ("ok", Value::Bool(true)),
         ("checks", Value::Object(count_map)),
         ("executed", Value::from(executed)),
@@ -749,5 +781,6 @@ pub fn build_metrics(camp: &mut Campaign) -> Res<Obj> {
             },
         ),
         ("gates", Value::Object(gates)),
-    ]))
+    ]));
+    Ok(metrics)
 }

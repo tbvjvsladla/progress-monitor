@@ -6,7 +6,7 @@
 //! boundary: the owner of the files can still edit them by hand.
 //!
 //! Exit codes: 0 ok, 1 a check failed or the request was refused, 2 usage or
-//! unreadable input. `stop-hook` always exits 0.
+//! unreadable input. `stop-hook` and `post-tool-hook` always exit 0.
 //!
 //! The rules implemented here are written in references/ (gate.md, monitor.md,
 //! direction.md). File formats are in assets/campaigns/README.md.
@@ -15,12 +15,14 @@ pub mod campaign;
 pub mod checks;
 pub mod cli;
 pub mod commands;
+pub mod decisions;
 pub mod error;
 pub mod flow;
 pub mod hook;
 pub mod init;
 pub mod install;
 pub mod jsonio;
+mod leaves;
 pub mod lint;
 pub mod lock;
 pub mod manifest;
@@ -34,6 +36,7 @@ pub mod sort;
 pub mod status;
 pub mod time;
 pub mod verify;
+pub mod watch;
 
 pub const TOOL: &str = "progress-monitor";
 pub const SCHEMA: i64 = 2;
@@ -51,7 +54,7 @@ pub const REVIEW: [&str; 4] = ["none", "user-request", "high-impact", "judgment"
 pub const CELL_TYPES: [&str; 4] = ["build", "verify", "diagnose", "measure"];
 
 /// Events only the executor may write; `event` refuses them.
-pub const RESERVED_EVENTS: [&str; 31] = [
+pub const RESERVED_EVENTS: [&str; 35] = [
     "campaign-open",
     "phase-start",
     "phase-retry",
@@ -83,7 +86,14 @@ pub const RESERVED_EVENTS: [&str; 31] = [
     "verify-plan",
     "verify-close",
     "receipts-import",
+    "briefing-set",
+    "policy-set",
+    "approval",
+    "approval-revoke",
 ];
+
+/// Decisions a person may approve in advance. Every other kind, and `hang`, always goes to the person.
+pub const APPROVAL_KINDS: [&str; 4] = ["attempt-budget", "forced-rerun", "cell-resume", "approach"];
 
 pub const GROUP_CANCELLED: &str = "취소";
 pub const GROUP_STOPPED: &str = "멈춤";

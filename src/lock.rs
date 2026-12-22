@@ -38,15 +38,34 @@ pub fn wait_seconds(wait: Option<f64>) -> Res<f64> {
     })
 }
 
-pub fn take(dir: &Path, wait: Option<f64>) -> Res<LockGuard> {
-    let wait = wait_seconds(wait)?;
-    let path = dir.join(".lock");
-    let file = OpenOptions::new()
+fn open(path: &Path) -> Res<File> {
+    OpenOptions::new()
         .append(true)
         .read(true)
         .create(true)
-        .open(&path)
-        .map_err(|e| PmError::os(&e))?;
+        .open(path)
+        .map_err(|e| PmError::os(&e))
+}
+
+/// The lock on this file if nobody holds it now.
+pub fn try_take(path: &Path) -> Res<Option<LockGuard>> {
+    let file = open(path)?;
+    // SAFETY: the descriptor belongs to `file`, which outlives this call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(LockGuard { file }));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(PmError::os(&err))
+    }
+}
+
+pub fn take(dir: &Path, wait: Option<f64>) -> Res<LockGuard> {
+    let wait = wait_seconds(wait)?;
+    let path = dir.join(".lock");
+    let file = open(&path)?;
     let deadline = crate::proc::deadline_after(wait);
     loop {
         // SAFETY: the descriptor belongs to `file`, which outlives this call.

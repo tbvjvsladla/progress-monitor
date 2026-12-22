@@ -37,6 +37,18 @@ impl PmError {
         PmError::Internal(format!("{}: {err}", os_error_name(err)))
     }
 
+    /// `<name>: <text>` of the baseline's exception, as records and stderr lines show it.
+    pub fn described(&self) -> String {
+        match self {
+            PmError::Usage(text) => format!("Usage: {text}"),
+            PmError::Internal(text) => text.clone(),
+            PmError::Refused(payload) => {
+                let name = payload.get("refused").and_then(Value::as_str);
+                format!("Refused: {}", name.unwrap_or_default())
+            }
+        }
+    }
+
     pub fn is_usage(&self) -> bool {
         matches!(self, PmError::Usage(_))
     }

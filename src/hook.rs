@@ -1,9 +1,10 @@
 //! The Stop hook: whether to keep the main agent going, and with what text.
+//! The PostToolUse hook: what the watcher adds to a running turn.
 
 use std::io::{Read, Write};
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::campaign::Campaign;
 use crate::error::{PmError, Res};
@@ -13,9 +14,19 @@ use crate::pause::{answered_waits, json_list, pause_spans, phase_overdue};
 use crate::py::{
     eq_str, ge_num, need, num, obj, opt_truthy, plus_one, py_eq, py_str, strip, Num, Obj,
 };
-use crate::status::{actionable, briefing_due};
+use crate::status::{actionable, approved_work, briefing_due, DO_THE_WORK};
 use crate::time::stamp_now;
+use crate::watch::hooks::{hook_seen, live_watcher, post_tool, refresh_binding, stop_hook_holds};
+use crate::watch::host::System;
+use crate::watch::notice::{note_notice, notify};
+use crate::watch::state::{ledger, load_state, save_state, watched};
+use crate::watch::subagents::subagent_call;
 use crate::{FINAL, TOOL};
+
+/// Stop-hook blocks without a state change when a live watcher takes over anyway.
+const WATCHED_BLOCK_CAP: Num = Num::Int(2);
+/// A hook gives up on the campaign lock sooner than a command does.
+const HOOK_LOCK_WAIT_S: f64 = 5.0;
 
 pub fn state_digest(camp: &mut Campaign) -> Res<String> {
     let phases = camp.phases();
@@ -78,10 +89,16 @@ fn directive(pm: &str, item: &Obj, count: Num, retries: Num) -> Res<(&'static st
             return Ok((
                 "retry",
                 format!(
-                    "새 수행자로 다시 시작한다: {pm} phase retry {} {}",
+                    "새 수행자로 다시 시작한다: {pm} phase retry {} {} 그 뒤 {DO_THE_WORK}",
                     text("cell"),
                     text("phase")
                 ),
+            ));
+        }
+        if kind == "phase-failed" {
+            return Ok((
+                "retry",
+                format!("{DO_THE_WORK} 닫는 명령: {}", text("command")),
             ));
         }
         return Ok((
@@ -156,22 +173,27 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<O
         Some(s) => py_str(s),
         None => "unknown".to_string(),
     };
+    if subagent_call(payload, harness)? {
+        return Ok(None); // a subagent ending is not the chat stopping
+    }
+    hook_seen(camp, "stop", harness, &session)?;
     let mut monitor = camp.monitor()?;
     let current = monitor["session"].clone();
     if crate::py::truthy(&current) && !eq_str(Some(&current), &session) {
         return Ok(None); // rule 2
     }
     if !crate::py::truthy(&current) {
-        monitor.insert("session".into(), Value::from(session));
+        monitor.insert("session".into(), Value::from(session.as_str()));
         camp.save_monitor(&monitor)?;
     }
+    refresh_binding(camp, payload, &System)?;
     let items = actionable(camp)?;
-    if items.is_empty() {
+    if items.is_empty() || stop_hook_holds(camp, &System)? {
         return Ok(None); // rule 3
     }
     // the phase budget leaves out the cell's answered waits and the campaign's pauses
     let budget = crate::py::seconds_of(&camp.budget_value("phase_minutes"))? * 60.0;
-    let moment = stamp_now();
+    let moment = stamp_now()?;
     let pauses = pause_spans(&json_list(camp.events()?), &moment)?;
     let hitls = json_list(&camp.hitls()?);
     let mut overdue = None;
@@ -208,18 +230,31 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<O
         camp.save_monitor(&monitor)?;
         return Ok(None); // rule 5
     }
-    if ge_num(&monitor["blocks"], camp.budget("stop_block_cap"))? {
+    let live = live_watcher(camp, &session)?;
+    let mut cap = camp.budget("stop_block_cap");
+    if live && cap.gt(WATCHED_BLOCK_CAP) {
+        cap = WATCHED_BLOCK_CAP;
+    }
+    if ge_num(&monitor["blocks"], cap)? {
         camp.emit(
             "monitor-release",
             vec![("blocks", monitor["blocks"].clone())],
         )?;
         monitor.insert("released".into(), Value::Bool(true));
         camp.save_monitor(&monitor)?;
+        if watched(camp) && !live {
+            // a live watcher carries on by itself
+            let text = "종료 훅이 연속 차단 상한에 닿아 세션을 놓아주었다";
+            let mut state = load_state(camp)?;
+            let sent = notify(&camp.dir, text)?;
+            note_notice(&mut state, text, sent);
+            save_state(camp, &state)?;
+        }
         return Ok(None); // rule 6
     }
     inc(&mut monitor, "blocks")?;
     inc(&mut monitor, "total_blocks")?;
-    monitor.insert("last_block_utc".into(), Value::from(stamp_now()));
+    monitor.insert("last_block_utc".into(), Value::from(stamp_now()?));
     let head = format!(
         "[{TOOL}] 캠페인 {}",
         camp.decl.get("id").map_or("None".to_string(), py_str)
@@ -257,7 +292,8 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<O
             "상태 변화 없이 종료 시도가 이어졌다"
         };
         return Ok(Some(Decision::Block(format!(
-            "{head}: 정체다({why}, 이 항목 {}회째). 항목: {}. 지시: {text}",
+            "{head}: {} 정체다({why}, 이 항목 {}회째). 항목: {}. 지시: {text}",
+            approved_work(camp),
             py_str(&count),
             py_str(&item["text"])
         ))));
@@ -265,77 +301,97 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<O
     camp.save_monitor(&monitor)?;
     let item = &items[0]; // rule 8
     let mut text = format!(
-        "{head}: 스스로 할 수 있는 일이 {}건 남아 있다. 다음 일: {}. 명령: {}. 전체 목록은 {pm} status로 본다.",
+        "{head}: {} 스스로 할 수 있는 일이 {}건 남아 있다. 다음 일: {}. 명령: {}. 전체 목록은 {pm} status로 본다.",
+        approved_work(camp),
         items.len(),
         py_str(&item["text"]),
         py_str(&item["command"])
     );
-    if briefing_due(camp)?["hours"] == Value::Bool(true) {
-        text.push_str(" 시간 단위 브리핑 때가 됐다. 브리핑 지시문으로 브리핑을 만든다.");
+    let due = briefing_due(camp)?;
+    if opt_truthy(due.get("hours")) || opt_truthy(due.get("minutes")) {
+        let unit = if due.contains_key("minutes") {
+            "분"
+        } else {
+            "시간"
+        };
+        text.push_str(&format!(
+            " {unit} 단위 브리핑 때가 됐다. 브리핑 지시문으로 브리핑을 만든다."
+        ));
     }
     Ok(Some(Decision::Guide(text)))
 }
 
-fn describe(err: &PmError) -> String {
-    match err {
-        PmError::Usage(text) => format!("Usage: {text}"),
-        PmError::Internal(text) => text.clone(),
-        PmError::Refused(payload) => {
-            format!("Refused: {}", compact(&Value::Object(payload.clone())))
-        }
+/// The hook's input; text that is not a JSON object counts as an empty one.
+fn read_payload() -> Res<Obj> {
+    let mut raw = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut raw)
+        .map_err(|e| PmError::os(&e))?;
+    let raw = String::from_utf8(raw).map_err(|e| {
+        PmError::Internal(format!(
+            "UnicodeDecodeError: {}",
+            crate::py::decode_error(&e)
+        ))
+    })?;
+    if strip(&raw).is_empty() {
+        return Ok(Obj::new());
     }
+    Ok(match crate::jsonio::parse_or_skip(&raw)? {
+        Some(Value::Object(payload)) => payload,
+        _ => Obj::new(),
+    })
 }
 
-fn run_hook(
+/// A resume worker never takes over the main session's binding, and no hook speaks to it.
+fn inside_worker() -> bool {
+    std::env::var_os("PM_WORKER").is_some_and(|value| !value.is_empty())
+}
+
+/// What the Stop hook answers, or None to let the session stop.
+fn stop_output(base: &Path, harness: &str, executor: &str, paths: &Paths) -> Res<Option<Value>> {
+    let payload = read_payload()?;
+    if inside_worker() {
+        return Ok(None);
+    }
+    let mut camp = match Campaign::open(base, executor, paths) {
+        Ok(camp) => camp, // rule 1
+        Err(PmError::Usage(_)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let _guard = camp.lock(Some(HOOK_LOCK_WAIT_S))?;
+    let Some(decision) = hook_decision(&mut camp, &payload, harness)? else {
+        return Ok(None);
+    };
+    Ok(Some(match (harness, decision) {
+        ("agy", Decision::Guide(text) | Decision::Block(text)) => {
+            json!({"decision": "continue", "reason": text})
+        }
+        ("claude", Decision::Guide(text)) => {
+            json!({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": text}})
+        }
+        (_, Decision::Guide(text) | Decision::Block(text)) => {
+            json!({"decision": "block", "reason": text})
+        }
+    }))
+}
+
+/// What the PostToolUse hook adds to the running turn, if anything.
+fn post_tool_output(
     base: &Path,
     harness: &str,
     executor: &str,
     paths: &Paths,
-) -> Result<Option<String>, String> {
-    let mut raw = Vec::new();
-    std::io::stdin()
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("OSError: {e}"))?;
-    let raw = String::from_utf8(raw)
-        .map_err(|e| format!("UnicodeDecodeError: {}", crate::py::decode_error(&e)))?;
-    let payload = if strip(&raw).is_empty() {
-        Obj::new()
-    } else {
-        match crate::jsonio::parse_or_skip(&raw).map_err(|e| describe(&e))? {
-            Some(Value::Object(m)) => m,
-            _ => Obj::new(),
-        }
-    };
-    let mut camp = match Campaign::open(base, executor, paths) {
-        Ok(c) => c, // rule 1
-        Err(PmError::Usage(_)) => return Ok(None),
-        Err(e) => return Err(describe(&e)),
-    };
-    let decision = {
-        let _guard = camp.lock(Some(5.0)).map_err(|e| describe(&e))?;
-        hook_decision(&mut camp, &payload, harness).map_err(|e| describe(&e))?
-    };
-    let Some(decision) = decision else {
+) -> Res<Option<Value>> {
+    let payload = read_payload()?;
+    if inside_worker() || !base.join("ACTIVE").is_file() {
         return Ok(None);
-    };
-    let out = match (harness, decision) {
-        ("agy", Decision::Guide(text)) | ("agy", Decision::Block(text)) => Value::Object(obj([
-            ("decision", Value::from("continue")),
-            ("reason", Value::from(text)),
-        ])),
-        ("claude", Decision::Guide(text)) => Value::Object(obj([(
-            "hookSpecificOutput",
-            Value::Object(obj([
-                ("hookEventName", Value::from("Stop")),
-                ("additionalContext", Value::from(text)),
-            ])),
-        )])),
-        (_, Decision::Guide(text)) | (_, Decision::Block(text)) => Value::Object(obj([
-            ("decision", Value::from("block")),
-            ("reason", Value::from(text)),
-        ])),
-    };
-    Ok(Some(compact(&out)))
+    }
+    let mut camp = Campaign::open(base, executor, paths)?;
+    let _guard = camp.lock(Some(HOOK_LOCK_WAIT_S))?;
+    let text = post_tool(&mut camp, &payload, harness, &System)?;
+    Ok(text.map(|text| {
+        json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}})
+    }))
 }
 
 /// Emit an empty JSON object for harnesses whose Stop hook expects valid JSON on stdout.
@@ -343,47 +399,69 @@ pub fn emit_hook_noop(harness: &str) {
     if harness == "agy" {
         let mut stdout = std::io::stdout().lock();
         if let Err(err) = stdout.write_all(b"{}\n").and_then(|()| stdout.flush()) {
-            let _ = writeln!(
-                std::io::stderr(),
-                "[{TOOL}] stop-hook noop write error: {err}"
-            );
+            complain(&format!("stop-hook noop write error: {err}"));
         }
     }
 }
 
+/// One line on stderr; with stderr gone there is nobody left to tell.
+fn complain(text: &str) {
+    let _ = writeln!(std::io::stderr(), "[{TOOL}] {text}");
+}
+
+/// The hook fails open, but leaves the failure where the watcher's records are.
+fn record_failure(base: &Path, hook: &str, message: &str) {
+    complain(&format!("{hook} error, not blocking: {message}"));
+    let recorded = crate::watch::state::active_name(base).and_then(|name| {
+        let entry = [("hook", Value::from(hook)), ("error", Value::from(message))];
+        ledger(&base.join(name), obj(entry))
+    });
+    if let Err(err) = recorded {
+        complain(&format!(
+            "{hook} failure could not be recorded: {}",
+            err.described()
+        ));
+    }
+}
+
+/// Print what `work` answers; true when something was printed. A failure is recorded and
+/// never returned: the harness would read a non-zero exit as a block.
+fn answer(
+    base: &Path,
+    hook: &str,
+    work: impl FnOnce() -> Res<Option<Value>> + std::panic::UnwindSafe,
+) -> bool {
+    let printed = std::panic::catch_unwind(|| {
+        let Some(out) = work()? else {
+            return Ok(false);
+        };
+        let line = crate::jsonio::encode(&(compact(&out) + "\n"))?;
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(line.as_bytes())
+            .and_then(|()| stdout.flush())
+            .map_err(|e| PmError::os(&e))?;
+        Ok(true)
+    })
+    .unwrap_or_else(|_| Err(PmError::Internal("panic".into())));
+    printed.unwrap_or_else(|err: PmError| {
+        record_failure(base, hook, &err.described());
+        false
+    })
+}
+
 /// Never fails: a non-zero exit would be read by the harness as a block.
 pub fn stop_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
-    let result = std::panic::catch_unwind(|| run_hook(base, harness, executor, paths));
-    let message = match result {
-        Ok(Ok(None)) => {
-            emit_hook_noop(harness);
-            return;
-        }
-        Ok(Ok(Some(line))) => {
-            let line = match crate::jsonio::encode(&line) {
-                Ok(line) => line,
-                Err(e) => {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "[{TOOL}] stop-hook error, not blocking: {}",
-                        describe(&e)
-                    );
-                    emit_hook_noop(harness);
-                    return;
-                }
-            };
-            let mut stdout = std::io::stdout().lock();
-            match writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
-                Ok(()) => return,
-                Err(e) => format!("OSError: {e}"),
-            }
-        }
-        Ok(Err(text)) => text,
-        Err(_) => "panic".to_string(),
-    };
-    let _ = writeln!(
-        std::io::stderr(),
-        "[{TOOL}] stop-hook error, not blocking: {message}"
-    );
-    emit_hook_noop(harness);
+    if !answer(base, "stop-hook", || {
+        stop_output(base, harness, executor, paths)
+    }) {
+        emit_hook_noop(harness);
+    }
+}
+
+/// After a tool call: add a due briefing to the running turn. Never fails either.
+pub fn post_tool_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
+    answer(base, "post-tool-hook", || {
+        post_tool_output(base, harness, executor, paths)
+    });
 }

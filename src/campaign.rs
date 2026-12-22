@@ -469,7 +469,7 @@ impl Campaign {
     pub fn try_emit(&mut self, name: &str, fields: Vec<(&str, Value)>) -> Result<Obj, EmitError> {
         let path = self.dir.join("journey.jsonl");
         let events = self.events().map_err(EmitError::Other)?;
-        let mut moment = now();
+        let mut moment = now().map_err(EmitError::Other)?;
         let last: Option<Moment> = events
             .last()
             .and_then(|e| e.get("utc"))

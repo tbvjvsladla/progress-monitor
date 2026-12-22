@@ -12,396 +12,10 @@ use crate::campaign::Campaign;
 use crate::commands as c;
 use crate::error::PmError;
 use crate::jsonio::pretty;
+use crate::leaves::{Kind, Leaf, Special, LEAVES, USAGE};
 use crate::paths::{normalise, resolve, Paths};
 use crate::py::Obj;
-
-type Handler = fn(&mut Campaign, &Args) -> c::Out;
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Value,
-    Multi,
-    Flag,
-}
-
-#[derive(Clone, Copy)]
-struct Opt {
-    name: &'static str,
-    kind: Kind,
-    required: bool,
-    choices: Option<&'static [&'static str]>,
-    float: bool,
-    int: bool,
-}
-
-const fn value(name: &'static str) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Value,
-        required: false,
-        choices: None,
-        float: false,
-        int: false,
-    }
-}
-
-const fn multi(name: &'static str) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Multi,
-        required: false,
-        choices: None,
-        float: false,
-        int: false,
-    }
-}
-
-const fn required(name: &'static str) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Value,
-        required: true,
-        choices: None,
-        float: false,
-        int: false,
-    }
-}
-
-const fn flag(name: &'static str) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Flag,
-        required: false,
-        choices: None,
-        float: false,
-        int: false,
-    }
-}
-
-const fn choice(name: &'static str, choices: &'static [&'static str], required: bool) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Value,
-        required,
-        choices: Some(choices),
-        float: false,
-        int: false,
-    }
-}
-
-const fn float(name: &'static str) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Value,
-        required: false,
-        choices: None,
-        float: true,
-        int: false,
-    }
-}
-
-const fn int_opt(name: &'static str) -> Opt {
-    Opt {
-        name,
-        kind: Kind::Value,
-        required: false,
-        choices: None,
-        float: false,
-        int: true,
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Special {
-    None,
-    StopHook,
-    Init,
-    Resume,
-}
-
-struct Leaf {
-    path: &'static [&'static str],
-    positionals: &'static [&'static str],
-    options: &'static [Opt],
-    handler: Option<Handler>,
-    special: Special,
-}
-
-const fn leaf(
-    path: &'static [&'static str],
-    positionals: &'static [&'static str],
-    options: &'static [Opt],
-    handler: Handler,
-) -> Leaf {
-    Leaf {
-        path,
-        positionals,
-        options,
-        handler: Some(handler),
-        special: Special::None,
-    }
-}
-
-const BRIEFING: &[&str] = &["true", "false"];
-const HOOK_HARNESS: &[&str] = &["claude", "codex", "agy"];
-const INIT_HARNESS: &[&str] = &["claude", "codex", "agy", "both", "all"];
-
-static LEAVES: &[Leaf] = &[
-    leaf(
-        &["open"],
-        &[],
-        &[
-            choice("--briefing-on-phase", BRIEFING, false),
-            float("--briefing-every-hours"),
-        ],
-        c::cmd_open,
-    ),
-    leaf(&["pause"], &[], &[required("--reason")], c::cmd_pause),
-    Leaf {
-        path: &["resume"],
-        positionals: &["instance"],
-        options: &[required("--reason")],
-        handler: None,
-        special: Special::Resume,
-    },
-    leaf(&["status"], &[], &[], crate::status_cmd),
-    leaf(&["metrics"], &[], &[], crate::metrics_cmd),
-    leaf(&["brief"], &[], &[value("--done")], c::cmd_brief),
-    leaf(&["event"], &["json"], &[], c::cmd_event),
-    leaf(
-        &["phase", "start"],
-        &["cell", "phase"],
-        &[],
-        c::cmd_phase_start,
-    ),
-    leaf(
-        &["phase", "close"],
-        &["cell", "phase"],
-        &[],
-        c::cmd_phase_close,
-    ),
-    leaf(
-        &["phase", "retry"],
-        &["cell", "phase"],
-        &[],
-        c::cmd_phase_retry,
-    ),
-    leaf(
-        &["gate", "run"],
-        &["group"],
-        &[value("--force"), value("--reason")],
-        c::cmd_gate_run,
-    ),
-    leaf(
-        &["gate", "reopen"],
-        &["group"],
-        &[required("--reason")],
-        c::cmd_gate_reopen,
-    ),
-    leaf(
-        &["final", "run"],
-        &[],
-        &[value("--force"), value("--reason")],
-        c::cmd_final_run,
-    ),
-    leaf(
-        &["check", "invalidate"],
-        &["check"],
-        &[required("--reason")],
-        c::cmd_check_invalidate,
-    ),
-    leaf(
-        &["check", "run"],
-        &["check"],
-        &[required("--explore"), required("--target")],
-        c::cmd_check_run,
-    ),
-    leaf(
-        &["explore", "open"],
-        &[],
-        &[required("--cell"), required("--reason")],
-        c::cmd_explore_open,
-    ),
-    leaf(
-        &["explore", "close"],
-        &["id"],
-        &[required("--selected"), required("--ref"), value("--note")],
-        c::cmd_explore_close,
-    ),
-    leaf(&["cell", "add"], &["spec"], &[], c::cmd_cell_add),
-    leaf(
-        &["cell", "cancel"],
-        &["cell"],
-        &[required("--reason")],
-        c::cmd_cell_cancel,
-    ),
-    leaf(
-        &["cell", "move"],
-        &["cell", "group"],
-        &[required("--reason"), value("--checks")],
-        c::cmd_cell_move,
-    ),
-    leaf(
-        &["cell", "reopen"],
-        &["cell"],
-        &[required("--reason")],
-        c::cmd_cell_reopen,
-    ),
-    leaf(
-        &["cell", "stop"],
-        &["cell"],
-        &[required("--reason")],
-        c::cmd_cell_stop,
-    ),
-    leaf(
-        &["cell", "resume"],
-        &["cell"],
-        &[value("--ref")],
-        c::cmd_cell_resume,
-    ),
-    leaf(
-        &["cell", "close"],
-        &["cell"],
-        &[value("--accept-ref")],
-        c::cmd_cell_close,
-    ),
-    leaf(
-        &["review", "record"],
-        &["cell", "review"],
-        &[],
-        c::cmd_review_record,
-    ),
-    leaf(
-        &["hitl", "open"],
-        &[],
-        &[
-            required("--kind"),
-            required("--question"),
-            value("--cell"),
-            value("--group"),
-            flag("--final"),
-        ],
-        c::cmd_hitl_open,
-    ),
-    leaf(
-        &["hitl", "answer"],
-        &["id"],
-        &[value("--ref"), flag("--allow")],
-        c::cmd_hitl_answer,
-    ),
-    leaf(&["monitor", "reset"], &[], &[], c::cmd_monitor_reset),
-    leaf(
-        &["type", "set"],
-        &["cell", "type"],
-        &[required("--reason")],
-        crate::verify::cmd_type_set,
-    ),
-    leaf(
-        &["type", "backfill"],
-        &[],
-        &[flag("--apply")],
-        crate::verify::cmd_type_backfill,
-    ),
-    leaf(
-        &["verify", "plan"],
-        &["cell"],
-        &[
-            flag("--full"),
-            value("--reason"),
-            value("--overlay-ref"),
-            value("--source-commit"),
-            value("--harness-commit"),
-        ],
-        crate::verify::cmd_verify_plan,
-    ),
-    leaf(
-        &["verify", "close"],
-        &["cell"],
-        &[
-            value("--out"),
-            required("--ref"),
-            int_opt("--plan"),
-            value("--manifest"),
-            value("--manifest-root"),
-            value("--stats"),
-            flag("--allow-extra"),
-        ],
-        crate::verify::cmd_verify_close,
-    ),
-    leaf(
-        &["index", "rebuild"],
-        &[],
-        &[],
-        crate::verify::cmd_index_rebuild,
-    ),
-    leaf(
-        &["history"],
-        &[],
-        &[required("--item"), multi("--axis"), value("--cell")],
-        crate::verify::cmd_history,
-    ),
-    leaf(
-        &["receipts", "import"],
-        &["cell"],
-        &[
-            required("--out"),
-            required("--ref"),
-            value("--source-commit"),
-            value("--harness-commit"),
-            value("--manifest"),
-            value("--manifest-root"),
-        ],
-        crate::verify::cmd_receipts_import,
-    ),
-    Leaf {
-        path: &["stop-hook"],
-        positionals: &[],
-        options: &[choice("--harness", HOOK_HARNESS, true)],
-        handler: None,
-        special: Special::StopHook,
-    },
-    Leaf {
-        path: &["init"],
-        positionals: &[],
-        options: &[choice("--harness", INIT_HARNESS, false), flag("--apply")],
-        handler: None,
-        special: Special::Init,
-    },
-];
-
-const USAGE: &str = "\
-progress-monitor executor for a two-layer campaign.
-
-Usage: pm [--campaigns <dir>] [--executor <who>] <command> ...
-       pm init [--harness claude|codex|agy|both|all] [--apply]   lay campaigns/ and the Stop hook
-
-Commands:
-  open [--briefing-on-phase true|false] [--briefing-every-hours H]
-  pause --reason <why> | resume <name> --reason <why>
-  status | metrics | brief [--done <path>] | event <json>
-  phase start|close|retry <cell> <phase>
-  gate run <group> [--force <check> --reason <why>] | gate reopen <group> --reason <why>
-  final run [--force <check> --reason <why>]
-  check invalidate <check> --reason <why> | check run <check> --explore <id> --target <dir>
-  explore open --cell <cell> --reason <why> | explore close <id> --selected <x> --ref <r> [--note <n>]
-  cell add <spec.json> | cell cancel|reopen|stop <cell> --reason <why>
-  cell move <cell> <group> --reason <why> [--checks a,b] | cell resume <cell> --ref <r>
-  cell close <cell> [--accept-ref <r>]
-  review record <cell> <review.json>
-  hitl open --kind <k> --question <q> (--cell <c> | --group <g> | --final)
-  hitl answer <id> --ref <r> [--allow]
-  monitor reset
-  type set <cell> <type> --reason <why> | type backfill [--apply]
-  verify plan <cell> [--full --reason <why>] [--overlay-ref <p>] [--source-commit <r>] [--harness-commit <r>]
-  verify close <cell> [--out <dir>] --ref <r> [--plan <n>] [--manifest <m> [--manifest-root <d>]] [--stats <j>] [--allow-extra]
-  index rebuild | history --item <id> [--axis k=v]... [--cell <c>]
-  receipts import <cell> --out <dir> --ref <r> [--source-commit <r>] [--harness-commit <r>] [--manifest <m> [--manifest-root <d>]]
-  stop-hook --harness claude|codex|agy
-  init [--harness claude|codex|agy|both|all] [--apply]
-
-Exit codes: 0 ok, 1 a check failed or the request was refused, 2 usage or
-unreadable input. `stop-hook` always exits 0.
-";
+use crate::TOOL;
 
 /// Parsed arguments of one leaf command.
 #[derive(Default, Debug)]
@@ -605,7 +219,7 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
                         "argument {name}: invalid float value: {value}"
                     )));
                 }
-                if opt.int && value.trim().parse::<i64>().is_err() {
+                if opt.int && c::parse_int(&value).is_err() {
                     return Err(ParseEnd::Error(format!(
                         "argument {name}: invalid int value: {value}"
                     )));
@@ -631,7 +245,11 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
     let missing: Vec<&str> = leaf
         .options
         .iter()
-        .filter(|o| o.required && !args.options.contains_key(o.name))
+        .filter(|o| {
+            o.required
+                && !args.options.contains_key(o.name)
+                && !args.multi_options.contains_key(o.name)
+        })
         .map(|o| o.name)
         .collect();
     if !missing.is_empty() {
@@ -646,26 +264,16 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
             extra.join(" ")
         )));
     }
-    if leaf.path == ["hitl", "open"] {
-        let given: Vec<&str> = ["--cell", "--group"]
-            .into_iter()
-            .filter(|n| args.options.contains_key(*n))
-            .chain(args.flags.contains("--final").then_some("--final"))
-            .collect();
-        match given.len() {
-            0 => {
-                return Err(ParseEnd::Error(
-                    "one of the arguments --cell --group --final is required".into(),
-                ))
-            }
-            1 => {}
-            _ => {
-                return Err(ParseEnd::Error(format!(
-                    "argument {}: not allowed with argument {}",
-                    given[1], given[0]
-                )))
-            }
+    match *leaf.path {
+        ["hitl", "open"] => exactly_one(&args, &["--cell", "--group", "--final"])?,
+        ["watch", "wait"] => exactly_one(&args, &["--pid", "--unit"])?,
+        ["watch", "claim"] if c::parse_int(args.pos(0)).is_err() => {
+            return Err(ParseEnd::Error(format!(
+                "argument tick: invalid int value: {}",
+                args.pos(0)
+            )))
         }
+        _ => {}
     }
     Ok(Parsed {
         campaigns,
@@ -673,6 +281,25 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
         leaf,
         args,
     })
+}
+
+/// The baseline's required group of options that exclude each other.
+fn exactly_one(args: &Args, names: &[&str]) -> Result<(), ParseEnd> {
+    let given: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| args.options.contains_key(*name) || args.flag(name))
+        .collect();
+    match given[..] {
+        [_] => Ok(()),
+        [first, second, ..] => Err(ParseEnd::Error(format!(
+            "argument {second}: not allowed with argument {first}"
+        ))),
+        [] => Err(ParseEnd::Error(format!(
+            "one of the arguments {} is required",
+            names.join(" ")
+        ))),
+    }
 }
 
 /// Print one result as indented JSON. A text that cannot be encoded (a lone
@@ -706,9 +333,15 @@ fn failure(text: String) -> Obj {
     crate::py::obj([("ok", Value::Bool(false)), ("error", Value::from(text))])
 }
 
+/// Whether the arguments name a hook, which must end with 0 whatever happens.
+pub fn names_hook(argv: &[String]) -> bool {
+    argv.iter()
+        .any(|a| a == "stop-hook" || a == "post-tool-hook")
+}
+
 /// Run the executor with these arguments (without the program name). Returns the exit code.
 pub fn main(argv: &[String]) -> i32 {
-    let hook_named = argv.iter().any(|a| a == "stop-hook");
+    let hook_named = names_hook(argv);
     let parsed = match parse(argv) {
         Ok(p) => p,
         Err(ParseEnd::Help) => {
@@ -721,7 +354,19 @@ pub fn main(argv: &[String]) -> i32 {
             return if hook_named { 0 } else { 2 };
         }
     };
-    let is_hook = parsed.leaf.special == Special::StopHook;
+    let harness = parsed.args.opt("--harness");
+    let hook_ends = |why: &str| {
+        let command = parsed.leaf.path[0];
+        let _ = writeln!(std::io::stderr(), "[{TOOL}] {command}: {why}");
+        if parsed.leaf.special == Special::StopHook {
+            crate::hook::emit_hook_noop(harness.unwrap_or("claude"));
+        }
+        0
+    };
+    let is_hook = matches!(
+        parsed.leaf.special,
+        Special::StopHook | Special::PostToolHook
+    );
     let executor = parsed
         .executor
         .clone()
@@ -737,8 +382,7 @@ pub fn main(argv: &[String]) -> i32 {
         Ok(p) => p,
         Err(text) => {
             if is_hook {
-                crate::hook::emit_hook_noop(parsed.args.opt("--harness").unwrap_or("claude"));
-                return 0;
+                return hook_ends(&text);
             }
             return print_json(&failure(format!("RuntimeError: {text}")), 2);
         }
@@ -757,43 +401,47 @@ pub fn main(argv: &[String]) -> i32 {
         Ok(b) => b,
         Err(text) => {
             if is_hook {
-                crate::hook::emit_hook_noop(parsed.args.opt("--harness").unwrap_or("claude"));
-                return 0;
+                return hook_ends(&format!("campaigns directory: {text}"));
             }
             return print_json(&failure(format!("campaigns directory: {text}")), 2);
         }
     };
-    match parsed.leaf.special {
+    let outcome = match parsed.leaf.special {
         Special::StopHook => {
-            crate::hook::stop_hook(
-                &base,
-                parsed.args.opt("--harness").unwrap_or("claude"),
-                &executor,
-                &paths,
-            );
+            crate::hook::stop_hook(&base, harness.unwrap_or("claude"), &executor, &paths);
+            return 0;
+        }
+        Special::PostToolHook => {
+            crate::hook::post_tool_hook(&base, harness.unwrap_or("claude"), &executor, &paths);
             return 0;
         }
         Special::Init => {
-            let harness = parsed.args.opt("--harness").unwrap_or("both");
             // the baseline caught only its Usage here; an OS error ended uncaught
-            let (result, code) =
-                match crate::init::cmd_init(&base, &paths, harness, parsed.args.flag("--apply")) {
-                    Ok(r) => (r, 0),
-                    Err(PmError::Usage(text)) => (failure(text), 2),
-                    Err(e) => return uncaught(&e),
-                };
+            let (result, code) = match crate::init::cmd_init(
+                &base,
+                &paths,
+                harness.unwrap_or("both"),
+                parsed.args.flag("--apply"),
+            ) {
+                Ok(r) => (r, 0),
+                Err(PmError::Usage(text)) => (failure(text), 2),
+                Err(e) => return uncaught(&e),
+            };
             let shown: Obj = result.into_iter().filter(|(_, v)| !v.is_null()).collect();
             return print_json(&shown, code);
         }
-        Special::None | Special::Resume => {}
-    }
-    let outcome = if parsed.leaf.special == Special::Resume {
-        // resume runs before ACTIVE names its campaign, so it opens that campaign itself
-        c::cmd_resume(&base, &executor, &paths, &parsed.args)
-    } else {
-        let handler = parsed.leaf.handler.expect("every plain leaf has a handler");
-        Campaign::open(&base, &executor, &paths)
-            .and_then(|mut camp| handler(&mut camp, &parsed.args))
+        // resume and the timer's commands run while ACTIVE may be empty, so they open their
+        // campaign themselves
+        Special::Resume => c::cmd_resume(&base, &executor, &paths, &parsed.args),
+        Special::Scheduled => {
+            let alert = parsed.leaf.path[1] == "alert";
+            crate::watch::commands::scheduled(&base, &executor, &paths, &parsed.args, alert)
+        }
+        Special::None => {
+            let handler = parsed.leaf.handler.expect("every plain leaf has a handler");
+            Campaign::open(&base, &executor, &paths)
+                .and_then(|mut camp| handler(&mut camp, &parsed.args))
+        }
     };
     let (result, code) = match outcome {
         Ok(r) => (r, 0),

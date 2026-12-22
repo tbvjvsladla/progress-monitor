@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::error::{PmError, Res};
 use crate::py::{as_obj, iterate, type_name, Obj};
-use crate::time::{parse_time, Moment};
+use crate::time::{parse_time, total_seconds, Moment};
 
 /// The events that move a whole campaign; the last one says whether it is open or paused.
 pub const CAMPAIGN_EVENTS: [&str; 3] = ["campaign-open", "campaign-pause", "campaign-resume"];
@@ -57,16 +57,6 @@ fn time_text(value: Option<&Value>) -> Option<&str> {
 
 fn span(from: &str, to: &str) -> Value {
     Value::Array(vec![Value::from(from), Value::from(to)])
-}
-
-/// `timedelta.total_seconds()`: the microseconds over 10**6, rounded once.
-/// (`us as f64 / 1e6` rounds twice beyond 2**53 microseconds.)
-fn total_seconds(us: i64) -> f64 {
-    let sign = if us < 0 { "-" } else { "" };
-    let us = us.unsigned_abs();
-    format!("{sign}{}.{:06}", us / 1_000_000, us % 1_000_000)
-        .parse()
-        .expect("a sign, digits, a point and six digits read as a float")
 }
 
 /// "open" or "paused" by the last campaign-level event, or None before the campaign is opened.
@@ -187,20 +177,4 @@ pub fn phase_overdue(
         return Ok(false);
     }
     Ok(elapsed - covered_seconds(spans, started, moment)? > budget_seconds)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn seconds_are_rounded_once() {
-        assert_eq!(total_seconds(9_007_199_254_740_993), 9_007_199_254.740_993);
-        assert_ne!(
-            9_007_199_254_740_993_i64 as f64 / 1e6,
-            9_007_199_254.740_993
-        );
-        assert_eq!(total_seconds(-1), -0.000_001);
-        assert_eq!(total_seconds(0), 0.0);
-    }
 }

@@ -3,7 +3,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,7 +13,9 @@ use serde_json::Value;
 use std::sync::mpsc;
 
 use crate::error::{os_error_name, PmError, Res};
-use crate::py::{repr_str, strip, universal_newlines, utf8_error_text};
+use crate::py::{
+    eq_str, py_str, repr_str, strip, truthy, universal_newlines, utf8_error_text, Obj,
+};
 use crate::time::{now, seconds_between, stamp};
 use crate::TOOL;
 
@@ -34,6 +36,142 @@ pub fn alive(pid: Option<&Value>) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Whether the error says that the process has ended.
+pub fn is_gone(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// The `/proc` tree the process questions are put to.
+#[derive(Clone, Debug)]
+pub struct ProcTree {
+    pub root: PathBuf,
+}
+
+impl Default for ProcTree {
+    fn default() -> Self {
+        ProcTree {
+            root: PathBuf::from("/proc"),
+        }
+    }
+}
+
+impl ProcTree {
+    /// The folders of the processes visible here.
+    pub fn processes(&self) -> Res<Vec<PathBuf>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| PmError::os(&e))? {
+            let entry = entry.map_err(|e| PmError::os(&e))?;
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_digit)
+            {
+                found.push(entry.path());
+            }
+        }
+        Ok(found)
+    }
+
+    /// The pid namespace of this process; a sandbox has its own, where the numbers mean something else.
+    pub fn pid_namespace(&self) -> Res<Option<String>> {
+        match fs::read_link(self.root.join("self/ns/pid")) {
+            Ok(link) => Ok(Some(link.to_string_lossy().into_owned())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(PmError::os(&err)),
+        }
+    }
+
+    /// The kernel's start time of a process, which tells a reused pid from the original one.
+    pub fn process_start(&self, pid: &str) -> Res<Option<String>> {
+        let text = match fs::read_to_string(self.root.join(pid).join("stat")) {
+            Ok(text) => text,
+            Err(err) if is_gone(&err) => return Ok(None),
+            Err(err) => return Err(PmError::os(&err)),
+        };
+        let start = stat_field(&text, 19)
+            .ok_or_else(|| PmError::Internal(format!("ValueError: {pid}: malformed stat")))?;
+        Ok(Some(start.to_string()))
+    }
+
+    /// Seconds since a process started, from the start time [`ProcTree::process_start`] gave.
+    pub fn process_age(&self, started: &str) -> Res<f64> {
+        let malformed = |what: &str| PmError::Internal(format!("ValueError: malformed {what}"));
+        let text = fs::read_to_string(self.root.join("uptime")).map_err(|e| PmError::os(&e))?;
+        let uptime: f64 = text
+            .split_whitespace()
+            .next()
+            .and_then(|word| word.parse().ok())
+            .ok_or_else(|| malformed("uptime"))?;
+        let ticks: f64 = started.parse().map_err(|_| malformed("start time"))?;
+        // SAFETY: sysconf only reads a system constant.
+        let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        Ok((uptime - ticks / per_second).max(0.0))
+    }
+
+    /// This process's number for a pid recorded inside another namespace, or None when it cannot be found.
+    fn host_pid(&self, pid: &str, namespace: &str) -> Res<Option<String>> {
+        for folder in self.processes()? {
+            let status = fs::read_link(folder.join("ns/pid")).and_then(|link| {
+                if link.as_os_str() == namespace {
+                    fs::read_to_string(folder.join("status")).map(Some)
+                } else {
+                    Ok(None)
+                }
+            });
+            let status = match status {
+                Ok(Some(status)) => status,
+                Ok(None) => continue,
+                // it ended meanwhile, or belongs to someone else
+                Err(err) if is_gone(&err) || err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    continue
+                }
+                Err(err) => return Err(PmError::os(&err)),
+            };
+            let innermost = status
+                .lines()
+                .find_map(|line| line.strip_prefix("NSpid:"))
+                .and_then(|numbers| numbers.split_whitespace().last());
+            if innermost == Some(pid) {
+                return Ok(folder
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether a recorded process runs, or None when nobody can tell (which is not dead).
+    pub fn record_alive(&self, record: Option<&Obj>) -> Res<Option<bool>> {
+        let Some((record, pid)) =
+            record.and_then(|r| Some((r, r.get("pid").filter(|pid| truthy(pid))?)))
+        else {
+            return Ok(None);
+        };
+        let mut pid = py_str(pid);
+        if let Some(namespace) = record.get("pid_ns").and_then(Value::as_str) {
+            if !namespace.is_empty() && self.pid_namespace()?.as_deref() != Some(namespace) {
+                let Some(here) = self.host_pid(&pid, namespace)? else {
+                    return Ok(None);
+                };
+                pid = here;
+            }
+        }
+        let start = self.process_start(&pid)?;
+        Ok(Some(start.is_some_and(
+            |start| match record.get("pid_start") {
+                None | Some(Value::Null) => true,
+                recorded => eq_str(recorded, &start),
+            },
+        )))
+    }
+}
+
+/// Field `index` of a `/proc/<pid>/stat` line, counted after the program name.
+pub fn stat_field(text: &str, index: usize) -> Option<&str> {
+    text.rsplit_once(')')?.1.split_whitespace().nth(index)
 }
 
 /// Host name as `uname().nodename`.
@@ -238,6 +376,12 @@ fn decode_strict(bytes: &[u8]) -> Res<String> {
     }
 }
 
+/// A program that could not be started, named like the baseline's exception.
+pub fn spawn_error(err: &std::io::Error, program: &str) -> PmError {
+    let name = crate::error::os_error_name(err);
+    PmError::Internal(format!("{name}: {}", spawn_error_text(err, program)))
+}
+
 /// `str(OSError)` as the baseline wrote it for a failed spawn: `[Errno N] text: 'program'`.
 fn spawn_error_text(err: &std::io::Error, program: &str) -> String {
     match err.raw_os_error() {
@@ -423,7 +567,7 @@ pub fn execute_with_env(
     if let Some(parent) = log_path.parent() {
         fs::create_dir_all(parent).map_err(os)?;
     }
-    let started = now();
+    let started = now()?;
     let mut code = None;
     let mut error = None;
     let log = File::create(log_path).map_err(os)?;
@@ -453,7 +597,7 @@ pub fn execute_with_env(
             writeln!(log, "[{TOOL}] could not start the command: {err}").map_err(os)?;
         }
     }
-    let ended = now();
+    let ended = now()?;
     if error.is_none() {
         if let Some(c) = code {
             if c < 0 || (128 < c && c <= 128 + 64) {

@@ -9,9 +9,10 @@ use serde_json::Value;
 use crate::campaign::{pm_prefix, Campaign, EmitError};
 use crate::checks::{
     covered_inputs, decide, force_cap, gate_blockers, gate_state_of, member_attempts, reopen_gate,
-    reset_final, run_check, run_checks, running_elsewhere, skip_check, Action,
+    reset_final, run_check, run_checks, run_record, running_elsewhere, skip_check, Action,
 };
 use crate::cli::Args;
+use crate::decisions;
 use crate::error::{os_error_name, PmError, Res};
 use crate::flow::{misplaced, misplaced_cells, missing_environments, phase_blockers};
 use crate::jsonio::{os_text, read_json, write_json};
@@ -173,13 +174,11 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
         source = "user";
     }
     if let Some(hours) = args.opt("--briefing-every-hours") {
-        let hours = parse_float(hours)?;
-        let value = if hours > 0.0 {
-            crate::py::float_value(hours)
-        } else {
-            Value::Null
-        };
-        briefing.insert("every_hours".into(), value);
+        briefing.insert("every_hours".into(), positive_or_null(hours)?);
+        source = "user";
+    }
+    if let Some(minutes) = args.opt("--briefing-every-minutes") {
+        briefing.insert("every_minutes".into(), positive_or_null(minutes)?);
         source = "user";
     }
     camp.decl
@@ -220,6 +219,23 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
     ]))
 }
 
+/// A command-line int (checked by the parser already).
+pub fn parse_int(text: &str) -> Res<i64> {
+    strip(text)
+        .parse()
+        .map_err(|_| PmError::usage(format!("invalid int value: {}", repr_str(text))))
+}
+
+/// A command-line period: its value, or null for zero and below, which turn it off.
+pub fn positive_or_null(text: &str) -> Res<Value> {
+    let period = parse_float(text)?;
+    Ok(if period > 0.0 {
+        crate::py::float_value(period)
+    } else {
+        Value::Null
+    })
+}
+
 /// Step the campaign aside without closing it: write campaign-pause, then clear ACTIVE.
 pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
     let why = args.opt("--reason").unwrap_or("");
@@ -234,7 +250,7 @@ pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
     groups.push(FINAL.to_string());
     let mut running = Vec::new();
     for name in groups {
-        if running_elsewhere(&camp.gate(&name)?) {
+        if running_elsewhere(&camp.gate(&name)?)? {
             running.push(name);
         }
     }
@@ -260,6 +276,7 @@ pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
             Value::from(format!("{} resume {name} --reason <why>", camp.pm_prefix())),
         ),
     ]);
+    crate::watch::commands::on_pause(camp)?;
     if state == "open" {
         camp.emit("campaign-pause", vec![("reason", v(why))])?;
     } else {
@@ -274,7 +291,7 @@ pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
 }
 
 /// `path.unlink(missing_ok=True)`.
-fn remove_if_present(path: &Path) -> Res<()> {
+pub fn remove_if_present(path: &Path) -> Res<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(PmError::os(&e)),
         _ => Ok(()),
@@ -371,9 +388,10 @@ fn resume_event(
         .and_then(|e| e.get("utc"))
         .and_then(Value::as_str)
         .and_then(parse_time);
-    let seconds = paused_at.map_or(Value::Null, |at| {
-        crate::py::float_value(seconds_between(at, now()))
-    });
+    let seconds = match paused_at {
+        Some(at) => crate::py::float_value(seconds_between(at, now()?)),
+        None => Value::Null,
+    };
     *reached = true;
     let fields = vec![("reason", v(why)), ("paused_seconds", seconds.clone())];
     match camp.try_emit("campaign-resume", fields) {
@@ -388,6 +406,7 @@ fn resume_event(
         Err(EmitError::Other(err)) => return Err(err),
     }
     reset_monitor(&camp)?;
+    crate::watch::commands::on_resume(&camp)?;
     Ok(obj([
         ("ok", Value::Bool(true)),
         ("resumed", v(name)),
@@ -502,7 +521,7 @@ pub fn cmd_phase_start(camp: &mut Campaign, args: &Args) -> Out {
     }
     require_conditions(camp, &cell, phase)?;
     data.insert("state".into(), v("running"));
-    data.insert("started".into(), Value::from(stamp_now()));
+    data.insert("started".into(), Value::from(stamp_now()?));
     data.insert("ended".into(), Value::Null);
     camp.save_phase(name, phase, &data)?;
     let attempt = data["attempt"].clone();
@@ -548,7 +567,7 @@ pub fn cmd_phase_retry(camp: &mut Campaign, args: &Args) -> Out {
     let retries = plus_one(&data["retries"])?;
     data.insert("attempt".into(), attempt.clone());
     data.insert("retries".into(), retries);
-    data.insert("started".into(), Value::from(stamp_now()));
+    data.insert("started".into(), Value::from(stamp_now()?));
     data.insert("ended".into(), Value::Null);
     camp.save_phase(name, phase, &data)?;
     camp.emit(
@@ -579,6 +598,15 @@ pub fn cmd_phase_close(camp: &mut Campaign, args: &Args) -> Out {
                 "cell-not-open",
                 vec![("state", state_of(&cell)?)],
             ));
+        }
+        if let Some(given) = args.opt("--attempt") {
+            let given = Value::from(parse_int(given)?);
+            if !py_eq(&data["attempt"], &given) {
+                return Err(PmError::refused(
+                    "attempt-mismatch",
+                    vec![("attempt", data["attempt"].clone()), ("given", given)],
+                ));
+            }
         }
         if !is_state(&data, "running")? && !is_state(&data, "failed")? {
             let hint = if is_state(&data, "pending")? {
@@ -720,13 +748,22 @@ fn check_force(
     Ok(())
 }
 
-fn begin_run(gate: &mut Obj) -> Res<()> {
+/// The fields of a run in progress, gone once it has ended.
+const RUN_FIELDS: [&str; 3] = ["pid", "pid_ns", "limit_s"];
+
+fn begin_run(camp: &Campaign, gate: &mut Obj, names: &[String]) -> Res<()> {
     let runs = plus_one(gate.get("runs").unwrap_or(&Value::from(0)))?;
-    gate.insert("started".into(), Value::from(stamp_now()));
+    gate.insert("started".into(), Value::from(stamp_now()?));
     gate.insert("ended".into(), Value::Null);
-    gate.insert("pid".into(), Value::from(std::process::id()));
     gate.insert("runs".into(), runs);
+    gate.extend(run_record(camp, names)?);
     Ok(())
+}
+
+fn end_run(gate: &mut Obj) {
+    for field in RUN_FIELDS {
+        gate.shift_remove(field);
+    }
 }
 
 fn outcomes(results: &[Obj]) -> Value {
@@ -743,14 +780,14 @@ fn outcomes(results: &[Obj]) -> Value {
     )
 }
 
-fn elapsed_since(gate: &Obj) -> (String, f64) {
-    let ended = now();
+fn elapsed_since(gate: &Obj) -> Res<(String, f64)> {
+    let ended = now()?;
     let started = gate
         .get("started")
         .and_then(Value::as_str)
         .and_then(parse_time)
         .unwrap_or(ended);
-    (stamp(ended), seconds_between(started, ended))
+    Ok((stamp(ended), seconds_between(started, ended)))
 }
 
 pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
@@ -773,7 +810,7 @@ pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
                 vec![("hint", v(hint))],
             ));
         }
-        if running_elsewhere(&gate) {
+        if running_elsewhere(&gate)? {
             return Err(PmError::refused(
                 "gate-running",
                 vec![("pid", gate.get("pid").cloned().unwrap_or(Value::Null))],
@@ -796,7 +833,7 @@ pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
         }
         check_force(camp, &names, force, reason)?;
         let members = member_attempts(camp, group)?;
-        begin_run(&mut gate)?;
+        begin_run(camp, &mut gate, &names)?;
         camp.save_gate(group, &gate)?;
         (names, verify_cells, members)
     };
@@ -829,7 +866,7 @@ pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
             state = "pending";
             note = v("members-changed");
         }
-        let (ended, seconds) = elapsed_since(&gate);
+        let (ended, seconds) = elapsed_since(&gate)?;
         gate.insert("state".into(), v(state));
         gate.insert("ended".into(), Value::from(ended));
         gate.insert(
@@ -844,7 +881,7 @@ pub fn cmd_gate_run(camp: &mut Campaign, args: &Args) -> Out {
                 Value::Null
             },
         );
-        gate.shift_remove("pid");
+        end_run(&mut gate);
         let mut closed = Vec::new();
         if state == "passed" {
             gate.insert(
@@ -984,7 +1021,7 @@ pub fn cmd_final_run(camp: &mut Campaign, args: &Args) -> Out {
                 vec![("hint", v("hitl answer first"))],
             ));
         }
-        if running_elsewhere(&gate) {
+        if running_elsewhere(&gate)? {
             return Err(PmError::refused(
                 "final-running",
                 vec![("pid", gate.get("pid").cloned().unwrap_or(Value::Null))],
@@ -1009,7 +1046,7 @@ pub fn cmd_final_run(camp: &mut Campaign, args: &Args) -> Out {
             ]));
         }
         check_force(camp, &names, force, reason)?;
-        begin_run(&mut gate)?;
+        begin_run(camp, &mut gate, &names)?;
         camp.save_gate(FINAL, &gate)?;
         names
     };
@@ -1030,7 +1067,7 @@ pub fn cmd_final_run(camp: &mut Campaign, args: &Args) -> Out {
             state = "pending";
             note = v("groups-changed");
         }
-        let (ended, seconds) = elapsed_since(&gate);
+        let (ended, seconds) = elapsed_since(&gate)?;
         gate.insert("state".into(), v(state));
         gate.insert("ended".into(), Value::from(ended));
         gate.insert(
@@ -1045,7 +1082,7 @@ pub fn cmd_final_run(camp: &mut Campaign, args: &Args) -> Out {
                 Value::Null
             },
         );
-        gate.shift_remove("pid");
+        end_run(&mut gate);
         gate.shift_remove("members");
         camp.save_gate(FINAL, &gate)?;
         camp.emit(
@@ -1464,6 +1501,28 @@ fn nonempty_str(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::String(s)) if !strip(s).is_empty())
 }
 
+/// The cap on cells the campaign makes by itself; past it a person allows one more.
+fn require_auto_room(camp: &mut Campaign) -> Res<()> {
+    let autos = camp
+        .cells()?
+        .iter()
+        .filter(|c| eq_str(c.get("origin"), "auto"))
+        .count() as i128;
+    let allowed = camp.allows("auto-cell-cap", vec![])?;
+    if !Num::Int(autos).ge(camp.budget("auto_cells").plus(allowed)) {
+        return Ok(());
+    }
+    let ident = camp.open_hitl(
+        "auto-cell-cap",
+        "스스로 만드는 cell이 상한에 닿았다. 하나 더 허용하는가?",
+        vec![],
+    )?;
+    Err(PmError::refused(
+        "auto-cell-cap",
+        vec![("autos", Num::Int(autos).to_value()), ("hitl", ident)],
+    ))
+}
+
 pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
     let spec = read_json(
         &crate::paths::normalise(&crate::jsonio::os_text(args.pos(0))),
@@ -1528,22 +1587,19 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
     if !missing.is_empty() {
         return Err(placement_refusal(&name, &group, missing));
     }
-    let autos = camp
-        .cells()?
-        .iter()
-        .filter(|c| eq_str(c.get("origin"), "auto"))
-        .count() as i128;
-    let allowed = camp.allows("auto-cell-cap", vec![])?;
-    if Num::Int(autos).ge(camp.budget("auto_cells").plus(allowed)) {
-        let ident = camp.open_hitl(
-            "auto-cell-cap",
-            "스스로 만드는 cell이 상한에 닿았다. 하나 더 허용하는가?",
-            vec![],
-        )?;
-        return Err(PmError::refused(
-            "auto-cell-cap",
-            vec![("autos", Num::Int(autos).to_value()), ("hitl", ident)],
-        ));
+    let reference = args.opt("--ref");
+    decisions::require_cell_decision(
+        camp,
+        &format!("add:{name}"),
+        &format!(
+            "cell {name}을 추가해도 되는가? 묶음 {group}, 목표: {goal}, 이유: {}",
+            py_str(&spec["reason"])
+        ),
+        reference,
+    )?;
+    let approved = decisions::asks_for_cell_changes(camp)?;
+    if !approved {
+        require_auto_room(camp)?;
     }
     let group_checks = match spec.get("group_checks") {
         Some(val) if truthy(val) => Some(list_or_empty(Some(val))?.iter().map(py_str).collect()),
@@ -1671,10 +1727,13 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
         ("group", v(&group)),
         ("needs", Value::Array(needs.clone())),
         ("review", review.clone()),
-        ("origin", v("auto")),
+        ("origin", v(if approved { "plan" } else { "auto" })),
         ("parent", parent_v.clone()),
         ("state", v("open")),
     ]);
+    if approved {
+        entry.insert("approved_ref".into(), opt_v(reference));
+    }
     if let Some(ctype) = &cell_type {
         entry.insert("type".into(), v(ctype));
     }
@@ -1706,6 +1765,9 @@ pub fn cmd_cell_add(camp: &mut Campaign, args: &Args) -> Out {
         if !c.is_empty() {
             fields.push(("group_checks", list_str(c)));
         }
+    }
+    if approved {
+        fields.push(("ref", opt_v(reference)));
     }
     camp.emit("cell-add", fields)?;
     let reopened = reopen_gate(camp, &group, &format!("member added: {name}"), &["passed"])?;
@@ -1740,12 +1802,24 @@ pub fn cmd_cell_cancel(camp: &mut Campaign, args: &Args) -> Out {
             vec![("state", state_of(&cell)?)],
         ));
     }
+    let reason = args.opt("--reason").unwrap_or("");
+    let reference = args.opt("--ref");
+    decisions::require_cell_decision(
+        camp,
+        &format!("cancel:{name}"),
+        &format!(
+            "cell {name}(목표: {})을 취소해도 되는가? 이유: {reason}",
+            py_str(cell.get("goal").unwrap_or(&Value::Null))
+        ),
+        reference,
+    )?;
     set_cell_state(camp, name, "cancelled")?;
     camp.save_decl()?;
-    camp.emit(
-        "cell-cancel",
-        vec![("cell", v(name)), ("reason", opt_v(args.opt("--reason")))],
-    )?;
+    let mut fields = vec![("cell", v(name)), ("reason", v(reason))];
+    if let Some(reference) = reference.filter(|text| !text.is_empty()) {
+        fields.push(("ref", v(reference)));
+    }
+    camp.emit("cell-cancel", fields)?;
     Ok(obj([
         ("ok", Value::Bool(true)),
         ("cell", v(name)),
@@ -2148,11 +2222,36 @@ pub fn cmd_review_record(camp: &mut Campaign, args: &Args) -> Out {
     ]))
 }
 
+/// What a hand-over holds until a person answers.
+#[derive(Clone, Copy, Debug)]
+pub enum HeldPlace<'a> {
+    Cell(&'a str),
+    Group(&'a str),
+    Final,
+}
+
 pub fn cmd_hitl_open(camp: &mut Campaign, args: &Args) -> Out {
+    let place = match args.opt("--cell").filter(|c| !c.is_empty()) {
+        Some(cell) => HeldPlace::Cell(cell),
+        None if args.flag("--final") => HeldPlace::Final,
+        None => HeldPlace::Group(args.opt("--group").unwrap_or("")),
+    };
     let kind = args.opt("--kind").unwrap_or("");
-    let question = args.opt("--question").unwrap_or("");
+    open_hand_over(camp, kind, args.opt("--question").unwrap_or(""), place)
+}
+
+/// Ask a person and hold the place, unless they approved this kind for the cell in advance.
+pub fn open_hand_over(
+    camp: &mut Campaign,
+    kind: &str,
+    question: &str,
+    place: HeldPlace<'_>,
+) -> Out {
     let _guard = camp.lock(None)?;
-    if let Some(cell_name) = args.opt("--cell").filter(|c| !c.is_empty()) {
+    if let HeldPlace::Cell(cell_name) = place {
+        if let Some(standing) = decisions::already_approved(camp, kind, cell_name)? {
+            return Ok(standing);
+        }
         let cell = camp.cell(cell_name)?;
         if !is_state(&cell, "open")? {
             return Err(PmError::refused(
@@ -2168,19 +2267,18 @@ pub fn cmd_hitl_open(camp: &mut Campaign, args: &Args) -> Out {
             ("id", ident),
             ("cell", v(cell_name)),
             ("state", v("waiting")),
+            ("actionable", decisions::public_actionable(camp)?),
         ]));
     }
-    let final_ = args.flag("--final");
-    let group = if final_ {
-        FINAL.to_string()
-    } else {
-        args.opt("--group").unwrap_or("").to_string()
+    let (group, final_) = match place {
+        HeldPlace::Group(name) => (name, false),
+        _ => (FINAL, true),
     };
     if !final_ {
-        camp.group(&group)?;
+        camp.group(group)?;
     }
-    let mut gate = camp.gate(&group)?;
-    if running_elsewhere(&gate) {
+    let mut gate = camp.gate(group)?;
+    if running_elsewhere(&gate)? {
         return Err(PmError::refused(
             "gate-running",
             vec![("pid", gate.get("pid").cloned().unwrap_or(Value::Null))],
@@ -2206,17 +2304,18 @@ pub fn cmd_hitl_open(camp: &mut Campaign, args: &Args) -> Out {
     let target: Vec<(&str, Value)> = if final_ {
         vec![("final", Value::Bool(true))]
     } else {
-        vec![("group", v(&group))]
+        vec![("group", v(group))]
     };
     let ident = camp.open_hitl(kind, question, target.clone())?;
     gate.insert("state".into(), v("waiting"));
     gate.insert("hitl".into(), ident.clone());
-    camp.save_gate(&group, &gate)?;
+    camp.save_gate(group, &gate)?;
     let mut out = obj([("ok", Value::Bool(true)), ("id", ident)]);
     for (k, val) in target {
         out.insert(k.to_string(), val);
     }
     out.insert("state".into(), v("waiting"));
+    out.insert("actionable".into(), decisions::public_actionable(camp)?);
     Ok(out)
 }
 
