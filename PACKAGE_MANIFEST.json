@@ -38,7 +38,7 @@
     },
     {
       "path": "PORTING.md",
-      "bytes": 99571,
+      "bytes": 99994,
       "mode": "0644"
     },
     {
@@ -428,7 +428,7 @@
     },
     {
       "path": "src/watch/session.rs",
-      "bytes": 11303,
+      "bytes": 11386,
       "mode": "0644"
     },
     {
@@ -443,7 +443,7 @@
     },
     {
       "path": "src/watch/subagents.rs",
-      "bytes": 12480,
+      "bytes": 13508,
       "mode": "0644"
     },
     {
@@ -578,7 +578,7 @@
     },
     {
       "path": "tests/watch_subagents.rs",
-      "bytes": 11475,
+      "bytes": 12507,
       "mode": "0644"
     },
     {

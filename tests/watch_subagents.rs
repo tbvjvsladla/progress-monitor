@@ -3,6 +3,9 @@
 
 mod common;
 
+use std::fs::OpenOptions;
+use std::io::Write;
+
 use common::chat::Delegating;
 use common::watch::{Watch, SESSION};
 use common::{s, Sleeper};
@@ -67,6 +70,35 @@ fn a_resumed_claude_agent_counts_again() {
     chat.works("kid1", 8);
     chat.tick(9);
     assert_eq!(chat.tracked(), ["kid1"]);
+}
+
+#[test]
+fn a_very_long_end_notice_is_read() {
+    let chat = Delegating::delegated("claude");
+    let stamp = chat.at(6);
+    let notice = format!(
+        "<task-notification><task-id>kid1</task-id>{}<status>completed</status></task-notification>",
+        "가나 ".repeat(400_000)
+    );
+    chat.line(json!({"type": "user", "timestamp": stamp, "message": {"content": notice}}));
+    chat.assistant("end_turn");
+    chat.tick(7);
+    assert!(chat.tracked().is_empty());
+}
+
+#[test]
+fn a_record_line_may_end_in_a_bare_carriage_return() {
+    let sb = Watch::with_fields(json!({"tick_minutes": 5}));
+    sb.bind();
+    sb.tick(0);
+    let started = json!({"type": "event_msg", "payload": {"type": "task_started"}});
+    let mut record = OpenOptions::new().append(true).open(&sb.record).unwrap();
+    writeln!(record, "{{\"a\": 1}}\r{started}").unwrap();
+    let tick = sb.tick(5);
+    assert_ne!(
+        tick["state"], "resume-requested",
+        "the turn is open: {tick}"
+    );
 }
 
 #[test]

@@ -92,8 +92,8 @@ pub fn find_transcript(harness: &str, session: &str) -> Res<Option<String>> {
     Ok(found.map(|path| path_text(&path)))
 }
 
-/// Read every complete JSON object of a record whose line is `wanted`. A line the harness
-/// has not finished writing is left out.
+/// Read every complete JSON object of a record whose line is `wanted`. A line ends in a line feed,
+/// a carriage return or both. A line the harness has not finished writing is left out.
 pub fn for_entries(
     record: &Path,
     wanted: impl Fn(&str) -> bool,
@@ -110,12 +110,11 @@ pub fn for_entries(
         {
             return Ok(());
         }
-        let line = String::from_utf8_lossy(&raw);
-        if !wanted(&line) {
-            continue;
-        }
-        if let Some(Value::Object(entry)) = parse_or_skip(&line)? {
-            each(&entry);
+        let text = String::from_utf8_lossy(&raw);
+        for line in text.split('\r').filter(|line| wanted(line)) {
+            if let Some(Value::Object(entry)) = parse_or_skip(line)? {
+                each(&entry);
+            }
         }
     }
 }

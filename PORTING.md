@@ -791,3 +791,4 @@ Rust에만 있는 시험
 - `tests/documented_commands.rs`는 문서에 적힌 명령, 옵션, 선택지를 `pm`이 받아들이는지 본다.
 - 위 「검사」 표는 문서와 패키징을 바꾸기 전의 결과다.
 - 대조 도구의 PATH에 `tar`와 `gzip`을 더했다. 위 표의 `PARITY-FAIL`은 그 전의 결과다. 더한 뒤에는 119 사례와 음성 대조 17건이 모두 맞아 `PARITY-PASS`다.
+- 이식 검토 뒤 두 곳을 원본에 맞췄다. 종료 알림은 정규식 대신 문자열 찾기로 읽는다(`fancy-regex`는 수십만 글자에서 되추적 한도에 걸린다). 세션 기록의 줄은 CR 하나로도 끝난다. 대조 사례 `end_notices_of_any_shape`, `record_lines_ended_by_a_bare_return`과 `tests/watch_subagents.rs`의 시험 두 건이 이를 본다. 대조 사례는 모두 121건이다.

@@ -6,7 +6,6 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use fancy_regex::Regex;
 use serde_json::Value;
 
 use crate::error::{PmError, Res};
@@ -20,8 +19,6 @@ use crate::watch::session::{
 };
 use crate::watch::state::{seconds_between, Config, Fields};
 
-const NOTIFIED: &str =
-    r"(?s)<task-id>([^<]+)</task-id>(?:(?!</task-notification>).)*?<status>([^<]+)</status>";
 const ENDED_STATUSES: [&str; 6] = [
     "completed",
     "failed",
@@ -53,6 +50,36 @@ fn notification_text(entry: &Obj) -> String {
     }
 }
 
+/// The text of the element `tag` that opens at the start of `text`, and what follows the element.
+fn element<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let inner = text.strip_prefix(&format!("<{tag}>"))?;
+    let (value, rest) = inner.split_at(inner.find('<')?);
+    let rest = rest.strip_prefix(&format!("</{tag}>"))?;
+    (!value.is_empty()).then_some((value, rest))
+}
+
+/// The task ids of a notification text, each with the first status before the end mark.
+fn notices(mut text: &str) -> Vec<(&str, &str)> {
+    let mut found = Vec::new();
+    while let Some(start) = text.find("<task-id>") {
+        let here = &text[start..];
+        let notice = element(here, "task-id").and_then(|(task, rest)| {
+            let body = &rest[..rest.find("</task-notification>").unwrap_or(rest.len())];
+            let mut opens = body.match_indices("<status>");
+            let (status, after) = opens.find_map(|(at, _)| element(&rest[at..], "status"))?;
+            Some((task, status, after))
+        });
+        text = match notice {
+            Some((task, status, after)) => {
+                found.push((task, status));
+                after
+            }
+            None => &here["<task-id>".len()..],
+        };
+    }
+    found
+}
+
 /// The time of the last complete entry of a record.
 fn last_time(record: &Path) -> Res<Option<Moment>> {
     if !record.is_file() {
@@ -71,7 +98,6 @@ fn last_time(record: &Path) -> Res<Option<Moment>> {
 
 /// Background agents launched by this session with no terminal notification since their last record.
 pub fn claude_subagents(transcript: &str) -> Res<Records> {
-    let notified = Regex::new(NOTIFIED).expect("a valid literal pattern");
     let mut launched: BTreeSet<String> = BTreeSet::new();
     let mut ended: BTreeMap<String, Option<String>> = BTreeMap::new();
     let transcript = PathBuf::from(os_text(transcript));
@@ -87,11 +113,10 @@ pub fn claude_subagents(transcript: &str) -> Res<Records> {
                 }
             }
             let text = notification_text(entry);
-            for found in notified.captures_iter(&text).flatten() {
-                let part = |n| found.get(n).map_or("", |part| part.as_str());
-                if ENDED_STATUSES.contains(&part(2)) {
+            for (task, status) in notices(&text) {
+                if ENDED_STATUSES.contains(&status) {
                     let at = entry.text("timestamp").map(String::from);
-                    ended.insert(part(1).to_string(), at);
+                    ended.insert(task.to_string(), at);
                 }
             }
         },
@@ -177,12 +202,15 @@ fn session_meta(rollout: &Path) -> Res<Obj> {
     BufReader::new(file)
         .read_until(b'\n', &mut raw)
         .map_err(|e| PmError::os(&e))?;
-    Ok(match parse_or_skip(&String::from_utf8_lossy(&raw))? {
-        Some(Value::Object(entry)) if entry.text("type") == Some("session_meta") => {
-            entry.part("payload").cloned().unwrap_or_default()
-        }
-        _ => Obj::new(),
-    })
+    let text = String::from_utf8_lossy(&raw);
+    Ok(
+        match parse_or_skip(text.split('\r').next().unwrap_or(""))? {
+            Some(Value::Object(entry)) if entry.text("type") == Some("session_meta") => {
+                entry.part("payload").cloned().unwrap_or_default()
+            }
+            _ => Obj::new(),
+        },
+    )
 }
 
 /// The rollouts in the day folders from the day before the binding (folders use local dates) on.
