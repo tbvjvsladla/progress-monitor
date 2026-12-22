@@ -122,7 +122,8 @@ class Watch(Sandbox):
         self.turn("task_started")
         if turn == "idle":
             self.turn("task_complete")
-        self.window = subprocess.Popen(["sleep", "300"])
+        with self.record.open(encoding="utf-8") as held:          # an open Codex window keeps its rollout open
+            self.window = subprocess.Popen(["sleep", "300"], stdin=held)
         self.case.addCleanup(self.close_window)
         self.ok("watch", "bind", "--harness", "codex", "--session", SESSION, "--pid", str(self.window.pid))
 
@@ -251,7 +252,8 @@ class LadderTests(unittest.TestCase):
         self.assertIn("nothing to show", " ".join(sb.workers()[1]))
         sb.finish_worker()
         out = sb.tick(27)
-        self.assertEqual([a["type"] for a in out["actions"]][:3], ["hitl", "notify", "start-worker"])
+        self.assertEqual([a["type"] for a in out["actions"]][:2], ["hitl", "start-worker"])
+        self.assertEqual(len(sb.alerts()), 1)
         self.assertEqual([(h["kind"], h["cell"]) for h in sb.events("hitl")], [("hang", "a1")])
         self.assertEqual(sb.watch()["worker"]["identity"], "phase:a2/prepare")
         self.assertNotIn("resumed", sb.states())
@@ -706,7 +708,7 @@ class WorkerControlTests(unittest.TestCase):
         self.assertEqual(len(sb.workers()), 3)
 
     def test_each_attempt_gets_its_own_budget_window(self):
-        sb = Watch(self)
+        sb = Watch(self, tick_minutes=200)          # long enough that only the budget clock can call it stalled
         sb.tick(0)
         starts = []
         for count in range(60):
@@ -995,6 +997,275 @@ class WriterTests(unittest.TestCase):
             data = sb.pm("post-tool-hook", "--harness", "codex", stdin=payload)[1]
             nudges += [minute] if data and "watch wait" in data["hookSpecificOutput"]["additionalContext"] else []
         self.assertEqual((nudges, len(sb.alerts())), ([25], 1))
+
+
+def open_window(sb: Watch, held: bool = True) -> subprocess.Popen:
+    """A Codex chat bound from inside its sandbox: no pid, and a pid namespace the watcher does not share."""
+    sb.record.parent.mkdir(parents=True, exist_ok=True)
+    sb.record.write_text("", encoding="utf-8")
+    sb.turn("task_started")
+    sb.turn("task_complete")
+    with sb.record.open(encoding="utf-8") as handle:
+        window = subprocess.Popen(["sleep", "300"], stdin=handle if held else subprocess.DEVNULL)
+    sb.case.addCleanup(window.wait)
+    sb.case.addCleanup(window.kill)
+    sb.ok("watch", "bind", "--harness", "codex", "--session", SESSION)
+    state = sb.watch()
+    state["bound"].update(pid=None, pid_start=None, pid_ns="pid:[1]")
+    sb.write(sb.inst / "watch.json", state)
+    return window
+
+
+def queued(sb: Watch) -> list[str]:
+    return [call[-1] for call in sb.calls("codex") if call[1] == "queue"]
+
+
+class HandOverTests(unittest.TestCase):
+    def run_until_spent(self) -> Watch:
+        sb = Watch(self)
+        sb.tick(0)
+        sb.tick(25)
+        sb.finish_worker()
+        sb.tick(26)
+        sb.finish_worker()
+        return sb
+
+    def test_a_crash_before_the_hitl_exists_is_retried(self):
+        sb = self.run_until_spent()
+        sb.at(27)
+        with mock.patch.object(pm, "cmd_hitl_open", side_effect=RuntimeError("died")):
+            sb.pm("watch", "tick")
+        self.assertEqual(sb.events("hitl"), [])
+        sb.tick(28)
+        sb.tick(29)
+        self.assertEqual([h["cell"] for h in sb.events("hitl")], ["a1"])
+        self.assertEqual(len(sb.alerts()), 1)
+
+    def test_a_crash_after_the_record_makes_no_second_hitl(self):
+        sb = self.run_until_spent()
+
+        def half(camp, args):
+            camp.open_hitl(args.kind, args.question, cell=args.cell)
+            raise RuntimeError("died before the cell was marked waiting")
+
+        sb.at(27)
+        with mock.patch.object(pm, "cmd_hitl_open", side_effect=half):
+            sb.pm("watch", "tick")
+        for minute in (28, 29, 55):
+            sb.tick(minute)
+        self.assertEqual(len(sb.events("hitl")), 1)
+        self.assertEqual(sb.watch()["worker"]["identity"], "phase:a2/prepare")
+
+
+class OneWriterMessageTests(unittest.TestCase):
+    def test_the_briefing_beside_a_new_worker_is_report_only(self):
+        sb = Watch(self)
+        periodic(sb)
+        state = sb.watch()
+        state["ladder"] = {"phase:a1/prepare": {"chat_failed": True, "noop": 0, "tries": 0, "previous": None}}
+        sb.write(sb.inst / "watch.json", state)
+        sb.tick(25)
+        self.assertEqual(len(sb.workers()), 1)
+        text = queued(sb)[-1]
+        self.assertIn("작업자가 도는 중", text)
+        self.assertNotIn("계속한다", text)
+        self.assertNotIn("watch claim", text)
+
+    def test_a_queued_briefing_never_starts_work(self):
+        sb = Watch(self)
+        periodic(sb)
+        sb.tick(10)
+        self.assertNotIn("계속한다", queued(sb)[-1])
+        self.assertIn("일을 시작하지 않는다", queued(sb)[-1])
+
+
+class CodexWindowTests(unittest.TestCase):
+    def test_a_sandbox_bound_window_is_judged_by_its_open_record(self):
+        sb = Watch(self)
+        window = open_window(sb)
+        sb.tick(0)
+        sb.tick(25)
+        self.assertEqual((len(queued(sb)), sb.workers()), (1, []))
+        window.kill()
+        window.wait()
+        sb.tick(50)
+        sb.tick(90)
+        self.assertEqual((len(queued(sb)), len(sb.workers())), (1, 1))
+
+    def test_a_closed_window_with_an_open_turn_is_not_stuck(self):
+        sb = Watch(self)
+        window = open_window(sb)
+        sb.turn("task_started")
+        window.kill()
+        window.wait()
+        sb.tick(0)
+        states = [sb.tick(minute)["state"] for minute in (25, 50)]
+        self.assertNotIn("turn-silent", states)
+        self.assertEqual(len(sb.workers()), 1)
+
+    def test_another_record_held_open_is_not_this_window(self):
+        sb = Watch(self)
+        open_window(sb, held=False)
+        other = sb.record.with_name("rollout-other.jsonl")
+        other.write_text("", encoding="utf-8")
+        with other.open(encoding="utf-8") as handle:
+            worker = subprocess.Popen(["sleep", "300"], stdin=handle)
+        self.addCleanup(worker.wait)
+        self.addCleanup(worker.kill)
+        sb.tick(0)
+        sb.tick(25)
+        self.assertEqual((queued(sb), len(sb.workers())), ([], 1))
+
+    def test_a_sandboxed_observer_does_not_call_the_window_closed(self):
+        sb = Watch(self)
+        proc = sb.tmp / "proc"
+        (proc / "1").mkdir(parents=True)
+        (proc / "1" / "comm").write_text("bwrap\n", encoding="utf-8")
+        with mock.patch.object(pm, "PROC", proc):
+            self.assertIsNone(sys.modules["pm_watch"].transcript_held(str(sb.tmp / "x")))
+
+
+class IdleTests(unittest.TestCase):
+    def chat(self, **watch) -> Watch:
+        sb = Watch(self, tick_minutes=5, **watch)
+        sb.bind()
+        sb.tick(0)
+        return sb
+
+    def claim(self, sb: Watch) -> None:
+        sb.turn("task_started")
+        sb.say("user", queued(sb)[-1])
+        sb.say("assistant", "claiming")
+        sb.ok("watch", "claim", str(sb.watch()["attempt"]["tick"]))
+
+    def test_an_idle_chat_is_woken_after_one_tick_and_told_to_go_on(self):
+        sb = self.chat()
+        out = sb.tick(5)
+        self.assertEqual(out["state"], "resume-requested")
+        self.assertIn("actionable이 비거나", queued(sb)[-1])
+        self.assertIn("watch wait", queued(sb)[-1])
+
+    def test_a_short_conversation_is_left_alone(self):
+        sb = self.chat()
+        for minute in (4, 9, 14):
+            sb.turn("task_started")
+            sb.say("user", f"question {minute}")
+            sb.say("assistant", "answer")
+            sb.turn("task_complete")
+            sb.tick(minute + 1)
+        self.assertEqual((queued(sb), sb.workers()), ([], []))
+
+    def test_an_open_claimed_turn_is_not_a_failed_chat(self):
+        sb = self.chat()
+        sb.tick(5)
+        self.claim(sb)
+        for minute in range(10, 60, 5):
+            sb.say("assistant", f"working {minute}")
+            sb.tick(minute)
+        self.assertEqual((sb.workers(), sb.watch()["ladder"]["phase:a1/prepare"]["chat_failed"]), ([], False))
+        self.assertIn("stalled", sb.states())
+
+    def test_empty_chat_resumes_climb_to_the_worker_and_the_person(self):
+        sb = self.chat()
+        minute, started = 0, None
+        for _ in range(30):
+            minute += 5
+            seen = len(queued(sb))
+            sb.tick(minute)
+            if len(queued(sb)) > seen:
+                sb.answer_queued()
+            if sb.watch()["worker"]:
+                started = started or minute
+                sb.finish_worker()
+            if sb.events("hitl"):
+                break
+        self.assertEqual([h["kind"] for h in sb.events("hitl")], ["hang"])
+        self.assertEqual((len(queued(sb)), len(sb.workers())), (2, 2))          # one each, then the next item
+        self.assertLessEqual(started, 15)          # the answered, empty resume failed at the next tick
+        self.assertLessEqual(minute, 40)
+
+    def test_a_message_still_queued_is_waited_for_before_a_worker(self):
+        sb = Watch(self, tick_minutes=15)
+        periodic(sb)
+        sb.tick(10)
+        self.assertEqual(sb.tick(15)["state"], "stalled")
+        self.assertEqual(sb.workers(), [])
+        sb.tick(45)
+        self.assertEqual(len(sb.workers()), 1)
+
+    def test_waiting_human_and_executor_down_stay_first(self):
+        sb = Watch(self, tick_minutes=5)
+        sb.tick(0)
+        sb.tick(5)
+        sb.finish_worker(json.dumps({"type": "error", "message": "You've hit your usage limit"}), code=1)
+        self.assertEqual([sb.tick(m)["state"] for m in (6, 12)], ["executor-down"] * 2)
+
+    def test_many_items_idle_at_most_two_ticks_each(self):
+        sb = Watch(self, tick_minutes=5)
+        sb.tick(0)
+        ended, waits, minute = 0, [], 0
+        for _ in range(80):
+            minute += 5
+            sb.tick(minute)
+            worker = sb.watch()["worker"]
+            if not worker:
+                continue
+            waits.append(minute - ended)
+            item = worker["identity"].removeprefix("phase:")
+            if item == worker["identity"] or len(waits) == 6:
+                break
+            cell, phase = item.split("/")
+            sb.ok("phase", "start", cell, phase)
+            sb.ok("phase", "close", cell, phase)
+            ended = minute + 1
+            sb.at(ended)
+            sb.finish_worker()
+        self.assertEqual(len(waits), 5)          # two cells of two phases, then their gate
+        self.assertLessEqual(max(waits), 10)
+
+    def test_replay_of_the_real_trial(self):
+        sb = Watch(self, tick_minutes=1, stall_minutes=2)
+        window = open_window(sb)
+        sb.tick(0)
+        sb.tick(1)
+        self.claim(sb)
+        (sb.target / "alpha" / "one.txt").write_text("1", encoding="utf-8")
+        self.assertEqual(sb.tick(2)["state"], "resumed")
+        sb.turn("task_complete")          # the chat did one cell and stopped
+        sb.tick(3)
+        sb.tick(4)
+        self.assertEqual(len(queued(sb)), 2)
+        self.assertIn("watch claim", queued(sb)[-1])
+        window.kill()
+        window.wait()
+        for minute in (5, 7, 9):
+            sb.tick(minute)
+        self.assertEqual(len(queued(sb)), 2)          # nothing more is sent to the closed window
+        self.assertTrue(sb.workers())
+
+
+class SmallStateTests(unittest.TestCase):
+    def test_the_nudge_ends_with_the_turn(self):
+        sb = Watch(self)
+        sb.bind(turn="open")
+        sb.tick(0)
+        sb.say("assistant", "trying")
+        sb.tick(25)
+        self.assertIsNotNone(sb.watch()["nudge"])
+        sb.turn("task_complete")
+        sb.tick(50)
+        self.assertIsNone(sb.watch()["nudge"])
+
+    def test_an_artifact_from_a_person_reopens_the_chat_rung_only(self):
+        sb = Watch(self)
+        sb.tick(0)
+        state = sb.watch()
+        state["ladder"] = {"phase:a1/prepare": {"chat_failed": True, "noop": 1, "tries": 1, "previous": None}}
+        sb.write(sb.inst / "watch.json", state)
+        (sb.target / "alpha" / "by-hand.txt").write_text("1", encoding="utf-8")
+        sb.tick(1)
+        entry = sb.watch()["ladder"]["phase:a1/prepare"]
+        self.assertEqual((entry["chat_failed"], entry["noop"], entry["tries"]), (False, 1, 1))
 
 
 class CompatibilityTests(unittest.TestCase):
