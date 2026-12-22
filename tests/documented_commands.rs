@@ -95,12 +95,13 @@ impl Parser {
         Parser { campaigns }
     }
 
-    /// The exit code and error text of `pm <path> <last>`.
+    /// The exit code and error text of `pm <path> <last>`. The unknown flag at the end stops the
+    /// parser, so a documented `init --apply` is never carried out.
     fn ask(&self, path: &[String], last: &str) -> (Option<i32>, String) {
         let done = clean_command(PM)
             .env("PM_CAMPAIGNS_DIR", &self.campaigns)
             .args(path)
-            .arg(last)
+            .args([last, "--no-such-flag"])
             .output()
             .unwrap();
         (
@@ -185,7 +186,6 @@ fn check(parser: &Parser, words: &[String], place: &str, seen: &mut BTreeSet<Vec
 }
 
 #[test]
-#[ignore = "the documents of the watcher are written after the executor (c21-rs-pkg)"]
 fn commands_and_flags_of_the_skill_exist() {
     let parser = Parser::new();
     let mut seen = BTreeSet::new();

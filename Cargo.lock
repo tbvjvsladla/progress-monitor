@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "progress-monitor"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "fancy-regex",
  "libc",

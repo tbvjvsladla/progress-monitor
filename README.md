@@ -2,7 +2,7 @@
 
 > **여러 세션에 걸쳐 오래 도는 개선 작업(Long Time E2E)을, 꼭 필요한 검증만 한 번씩 돌리며 멈추지 않고 이어 가게 하는 캠페인 운영 스킬입니다.**
 >
-> 배포 버전 **2.4.0** · 브랜치 `logic-rust` · Rust(cargo, 설치 때 빌드) · Git · Claude Code, Codex, Antigravity CLI 프로젝트 스킬용 전체 폴더 패키지
+> 배포 버전 **2.5.0** · 브랜치 `logic-rust` · Rust(cargo, 설치 때 빌드) · Git · Claude Code, Codex, Antigravity CLI 프로젝트 스킬용 전체 폴더 패키지
 
 ## 해결하려는 문제: 하루를 넘기는 작업은 대화 기억으로 이어 갈 수 없습니다
 
@@ -12,6 +12,7 @@
 - 작은 변경마다 전체 검사를 다시 돌립니다. 이미 통과한 검사를 같은 입력으로 또 돌리고, 실패한 검사를 입력도 고치지 않고 다시 돌립니다.
 - 하나가 막히면 전체가 멈춥니다. 사람의 확인을 기다리는 동안 다른 일도 하지 않습니다.
 - "완료했다"는 말과 실제로 검사가 통과한 사실이 섞입니다.
+- 할 일이 남았는데 채팅이 쉬거나 창이 닫혀 몇 시간을 그대로 보냅니다.
 
 progress-monitor는 이 문제를 **파일에 남는 상태와 실행기의 기록**으로 풉니다. 작업을 항목(cell)으로 나누고, 항목의 상태와 사건을 대화가 아니라 `campaigns/` 폴더에 둡니다. 새 세션이든 다른 하네스든, 파일만 읽고 이어 갈 수 있습니다.
 
@@ -34,7 +35,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 | `.claude/skills/progress-monitor/` (또는 `.agents/skills/`) | 운영 규칙(`SKILL.md`, `references/`), 실행기 `target/release/pm`, 형식 검사 `target/release/check_campaign`(설치 때 빌드) | 추적 |
 | `campaigns/README.md`, `campaigns/_template/` | 파일 구조와 형식의 정본, 인스턴스 뼈대 | 추적 |
 | `campaigns/<camp-id>/`, `campaigns/ACTIVE` | 실제로 도는 캠페인과 활성 표시(일시정지하면 `ACTIVE`를 지웁니다) | 로컬(권장) |
-| `.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json` | 종료 훅 | 로컬 |
+| `.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json` | 종료 훅, 도구 사용 후 훅 | 로컬 |
 
 ## 이 패키지가 옮겨 주는 세 가지 자산
 
@@ -66,23 +67,34 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 - `metrics`가 실행 수, 재사용·덮임 비율, gate별 시간을 보여 줍니다.
 - **항목 단위 검증(`verify`)**: `type`(`build`/`verify`/`diagnose`/`measure`)으로 cell의 성격을 구분하고, `verify` 셀에서는 `verify plan`/`verify close`로 카탈로그·팔(arm) 단위 실행 계획을 세웁니다. 줄 단위 실측 커버리지 ∩ `git diff` → 카탈로그 `deps` → `deps_root`의 3단 판별과 오버레이 파일별 비교로 미변동 항목을 재사용하고, 계획 밖 항목을 기본 거절하며, 커버리지 sidecar·결정론 색인(`receipts-index.jsonl`)·`history`·`receipts import`를 제공합니다(`references/verify.md`).
 
+## 감시기: 채팅 브리핑과 재개
+
+승인해 `open`한 캠페인에서 켭니다. LLM을 쓰지 않는 점검이 systemd 사용자 타이머로 돌며, 파일에 남은 산출물로 진척을 판정합니다. 분 단위로 채팅에 브리핑을 보내고, 할 일이 있는데 정체하면 묶은 채팅을 깨우거나 새 맥락의 작업자를 하나 띄웁니다. 상한에 닿은 항목은 사람에게 넘깁니다. 검사는 돌리지 않으며 검증 재사용 규칙은 그대로입니다. 하네스의 예약 기능(`/goal`, `/loop`, `/schedule`)은 쓰지 않습니다. 정본은 `references/watch.md`입니다.
+
+```bash
+PM=".claude/skills/progress-monitor/target/release/pm"
+"$PM" watch bind --harness claude --session <세션 id>
+"$PM" watch install --apply
+"$PM" watch doctor
+```
+
 ## 사용자와 에이전트의 대화로 보는 사용법
 
 아래는 사용 흐름을 설명하는 **예시 대화이며 실제 실행 기록은 아닙니다.**
 
 > **사용자**: 파서 모듈 리팩터링을 캠페인으로 돌려줘. plan과 checklist는 `docs/`에 있어.
 >
-> **에이전트**: plan의 범위대로 cell 다섯 개를 두 묶음으로 나눠 `campaigns/parser-refactor/`를 열겠습니다. 열기 전에 두 가지만 여쭙니다. 단계가 바뀔 때마다 브리핑을 받으실까요(기본 받음)? 몇 시간마다 받으실까요(기본 없음)?
+> **에이전트**: plan의 범위대로 cell 다섯 개를 두 묶음으로 나눠 `campaigns/parser-refactor/`를 열겠습니다. 열기 전에 두 가지만 여쭙니다. 단계가 바뀔 때마다 브리핑을 받으실까요(기본 받음)? 몇 분마다 받으실까요(기본 없음)?
 >
-> **사용자**: 단계 브리핑은 끄고 3시간마다.
+> **사용자**: 단계 브리핑은 끄고 30분마다.
 >
-> **에이전트**: `open --briefing-on-phase false --briefing-every-hours 3`으로 열었습니다. 묶음 `g-lexer`의 cell 셋을 새 수행자 셋에게 동시에 맡깁니다. … `g-lexer` gate를 돌렸습니다. 검사 넷 중 둘은 실행해 통과, 하나는 같은 입력의 통과를 재사용, 하나는 넓은 검사에 덮였습니다. `g-ast`의 cell 하나는 공개 API를 바꿔야 해서 사람에게 넘겼고(`hitl`), 그 묶음만 멈춘 채 나머지를 계속합니다.
+> **에이전트**: `open --briefing-on-phase false --briefing-every-minutes 30`으로 열고 감시를 켰습니다. 묶음 `g-lexer`의 cell 셋을 새 수행자 셋에게 동시에 맡깁니다. … `g-lexer` gate를 돌렸습니다. 검사 넷 중 둘은 실행해 통과, 하나는 같은 입력의 통과를 재사용, 하나는 넓은 검사에 덮였습니다. `g-ast`의 cell 하나는 공개 API를 바꿔야 해서 사람에게 넘겼고(`hitl`), 그 묶음만 멈춘 채 나머지를 계속합니다.
 
 ## 설치 여정 1: 스킬 폴더 넣기
 
 준비물은 Rust(cargo)와 Git입니다. Linux에서 검사했고 macOS는 검사하지 않았습니다(잠금에 `flock`을 씁니다). 없으면 차단 사유를 보고하고 자동 설치하지 않습니다.
 
-이전 판(1.x)은 `logic-py` 브랜치에 있습니다. 이 판 2.4.0의 기능은 1.x판 1.4.0과 같습니다(셀 종류 `type`·`type_enforced`·`type set/backfill`, 항목 단위 `verify plan`/`verify close`, 줄 단위 실측 커버리지 ∩ `git diff`·`deps`·`deps_root` 3단 재사용, 오버레이 파일별 비교, 계획 밖 항목 거부, 커버리지 sidecar·결정론 색인 `index rebuild`·`history`·`receipts import`, `gate run` verify 셀 연계, Antigravity CLI 종료 훅 `agy`·`init --harness all`). 판 사이의 대응과 의도한 차이는 `PORTING.md`에 있습니다.
+이전 판(1.x)은 `logic-py` 브랜치에 있습니다. 이 판 2.5.0의 기능은 1.x판 1.5.0과 같습니다(감시기와 채팅 브리핑·재개, 셀 종류 `type`·`type_enforced`·`type set/backfill`, 항목 단위 `verify plan`/`verify close`, 줄 단위 실측 커버리지 ∩ `git diff`·`deps`·`deps_root` 3단 재사용, 오버레이 파일별 비교, 계획 밖 항목 거부, 커버리지 sidecar·결정론 색인 `index rebuild`·`history`·`receipts import`, `gate run` verify 셀 연계, Antigravity CLI 종료 훅 `agy`·`init --harness all`). 판 사이의 대응과 의도한 차이는 `PORTING.md`에 있습니다.
 
 **폴더 전체가 한 단위입니다.** `SKILL.md`만 복사하면 실행기와 뼈대가 빠집니다. 같은 이름의 스킬이 이미 있으면 덮어쓰지 말고 차이를 먼저 검토하세요.
 
@@ -92,7 +104,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 (
   set -euo pipefail
   SOURCE="/absolute/path/to/progress-monitor"   # 이 저장소를 받은 폴더(git clone)
-  VERSION="v2.4.0"
+  VERSION="v2.5.0"
   PROJECT="/absolute/path/to/project"           # 설치할 프로젝트 루트
   DEST="$PROJECT/.claude/skills/progress-monitor"
 
@@ -101,7 +113,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
   git -C "$SOURCE" archive "$VERSION" | tar -x -C "$DEST"
   (cd "$DEST" && cargo build --release --locked)                   # 실행 파일 빌드
   "$DEST/target/release/package_manifest" --check "$DEST" \
-    --against "$SOURCE" --ref "$VERSION"                           # MANIFEST OK (…, same bytes as v2.4.0)
+    --against "$SOURCE" --ref "$VERSION"                           # MANIFEST OK (…, same bytes as v2.5.0)
 )
 ```
 
@@ -117,7 +129,7 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 
 실행기는 자기 위치에서 프로젝트 루트를 찾습니다. 스킬 폴더가 `<루트>/.claude/skills/`, `<루트>/.agents/skills/`, `<루트>/skills/` 아래에 있으면 그 `<루트>`입니다. 그 밖의 자리에 두었으면 환경 변수 `PM_PROJECT_ROOT`로 루트를 알려 줍니다.
 
-## 설치 여정 2: campaigns/와 종료 훅 깔기
+## 설치 여정 2: campaigns/와 훅 깔기
 
 프로젝트 루트에서 `init`을 부릅니다. 기본은 **무엇을 만들지 보이기만** 합니다.
 
@@ -128,16 +140,16 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 ```
 
 - `--apply`는 `campaigns/README.md`와 `campaigns/_template/`를 만듭니다. **이미 있는 파일은 고치지 않고** `kept`로 보고합니다. 여러 번 불러도 같습니다.
-- 종료 훅 파일(`.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`)은 **없을 때만** 만듭니다. 파일이 있으면 고치지 않고 넣을 조각(`snippet`)을 출력합니다. 그 조각의 `Stop` 항목을 직접 더하세요. 이미 훅이 있으면 `present`로 보고합니다.
+- 훅 파일(`.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`)은 **없을 때만** 만듭니다. 파일이 있으면 고치지 않고 넣을 조각(`snippet`)을 출력합니다. 조각에서 빠진 항목(`Stop`, `PostToolUse`)을 직접 더하세요. 이미 훅이 있으면 `present`로 보고합니다. `Stop`만 깔린 설치본은 `init`을 다시 부르고 `post_tool`이 `missing`인지 확인하세요.
 - 기본 `--harness both`는 Claude Code와 Codex 두 파일만 다룹니다. 한 하네스만 쓰면 `--harness claude`·`codex`·`agy`, 세 하네스를 모두 깔려면 `--harness all`을 줍니다.
 - 출력의 `ignore_hint`는 캠페인 인스턴스를 Git에서 빼는 `.gitignore` 예시입니다. 필요하면 직접 더합니다. `init`은 `.gitignore`를 건드리지 않습니다.
-- Codex는 신뢰한 프로젝트의 훅만 읽습니다. 처음에는 하네스의 훅 검토 화면에서 확인해야 합니다. 형식과 확인 절차는 `references/hooks.md`에 있습니다.
+- Codex는 신뢰한 프로젝트의 훅만 읽습니다. 시작할 때의 검토 화면이나 `/hooks`에서 신뢰하세요. 검토하지 않은 훅은 알림 없이 건너뜁니다. 형식과 확인 절차는 `references/hooks.md`에 있습니다.
 
 ## 캠페인 한 번 돌리기
 
 1. 1계층 문서를 준비합니다. 최소한 **plan**(목표, 범위, 수용 기준, 검사, 상한, 처음의 cell과 묶음)과 **checklist**(수용 항목과 검사)가 있어야 합니다. 이름과 위치는 프로젝트가 정합니다. 프로젝트에 이런 규칙이 없으면 `references/contract.md`를 최소 규칙으로 씁니다.
 2. `campaigns/_template`을 `campaigns/<camp-id>/`로 복사하고 `<<FILL>>`을 plan대로 채웁니다. `campaigns/ACTIVE`에 인스턴스 이름을 적습니다. 다른 캠페인이 이미 활성이고 그 캠페인을 닫지 않고 이 캠페인을 먼저 하려면, 사용자의 결정으로 그 캠페인을 `pause --reason <사유>`로 일시정지합니다. 나중에 `resume <camp-id> --reason <사유>`로 다시 이어 갑니다.
-3. 에이전트에게 "progress-monitor로 캠페인을 열어줘"라고 요청합니다. 에이전트는 브리핑 설정 두 가지를 묻고 `open`을 부른 뒤, `status`의 할 일을 위에서부터 합니다.
+3. 에이전트에게 "progress-monitor로 캠페인을 열어줘"라고 요청합니다. 에이전트는 브리핑 설정 두 가지를 묻고 `open`을 부르고 감시를 켠 뒤, `status`의 할 일을 위에서부터 합니다.
 4. 끝나면 마지막 전체 검증의 결과가 checklist에 통합 검증으로 적힙니다. **수용은 사람이 합니다.** 실행기와 lint는 수용을 판정하지 않습니다. 일시정지한 캠페인은 재개한 뒤 끝냅니다.
 
 움직이는 예를 보려면 `assets/examples/`의 합성 캠페인을 보세요. cell 둘, 묶음 하나, 마지막 전체 검증 하나로 된 작은 예제이며, `target/release/smoke_install`이 빈 임시 프로젝트에 설치해 끝까지 돌립니다.
@@ -150,12 +162,14 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 |---|---|
 | 설치 | `init [--harness claude\|codex\|agy\|both\|all] [--apply]` |
 | 열기와 보기 | `open`, `pause --reason`, `resume <camp-id> --reason`, `status`, `metrics`, `brief` |
+| 설정 | `briefing set`, `policy set`, `approval add\|revoke` |
+| 감시 | `watch bind\|install\|uninstall\|doctor\|listen\|wait\|claim\|pause\|resume\|tick` |
 | 단계 | `phase start\|close\|retry <cell> <phase>` |
 | 검증 | `gate run <group>`, `gate reopen`, `final run`, `check invalidate`, `check run` |
 | 항목 검증·이력 | `type set\|backfill`, `verify plan\|close`, `index rebuild`, `history`, `receipts import` |
 | 방향 조정 | `cell add\|cancel\|move\|reopen\|stop\|resume\|close`, `explore open\|close` |
 | 검토와 사람 | `review record`, `cell close [--accept-ref]`, `hitl open\|answer`, `event` |
-| 훅 | `stop-hook --harness claude\|codex\|agy`, `monitor reset` |
+| 훅 | `stop-hook --harness claude\|codex\|agy`, `post-tool-hook --harness claude\|codex`, `monitor reset` |
 
 언제 무엇을 부르는지는 `SKILL.md`, 파일 형식은 `campaigns/README.md`(패키지 사본 `assets/campaigns/README.md`)가 정본입니다.
 
@@ -166,9 +180,10 @@ progress-monitor/
 ├─ SKILL.md                 운영 규칙(언제 무엇을 하는가)과 명령
 ├─ README.md · LICENSE · PACKAGE_MANIFEST.json · PORTING.md
 ├─ Cargo.toml · Cargo.lock  crate 선언과 잠긴 의존성
-├─ references/              gate.md · verify.md · monitor.md · direction.md · hooks.md · contract.md
+├─ references/              gate.md · verify.md · monitor.md · watch.md · direction.md · hooks.md · contract.md
 ├─ src/
 │  ├─ lib.rs · *.rs          실행기·lint·위생·manifest·설치의 공통 모듈
+│  ├─ watch/                감시기 (pm watch)
 │  ├─ lint/                 형식 검사 규칙
 │  └─ bin/
 │     ├─ pm.rs              실행기 (init 포함)
@@ -179,7 +194,7 @@ progress-monitor/
 ├─ assets/
 │  ├─ campaigns/            init이 깔 README.md와 _template/
 │  └─ examples/             합성 예제 캠페인과 그 대상
-├─ tests/                   *.rs(실행기 회귀 · 설치·배포)
+├─ tests/                   *.rs(실행기 회귀 · 감시기 · 설치·배포)
 └─ target/                  빌드 산출물(추적하지 않음, 설치 때 cargo build --release --locked)
 ```
 
@@ -202,8 +217,9 @@ target/release/package_manifest --check         # MANIFEST OK
 - 실행기와 lint는 **신뢰 경계가 아닙니다.** 파일의 소유자가 손으로 고쳐 상태를 꾸미는 것을 막지 못합니다.
 - 덮음 선언이 옳은지(넓은 검사가 정말 좁은 검사를 포함하는지)는 선언한 사람의 책임입니다.
 - 재사용은 검사의 입력이 **커밋된 파일**일 때만 합니다. 커밋되지 않은 입력이나 Git이 아닌 대상은 매번 실행합니다.
-- 종료 훅은 메인 에이전트가 턴을 끝낼 때만 불립니다. 세션이 죽었을 때 깨우는 장치는 없습니다.
-- Codex 종료 훅의 형식은 공식 문서로 확인했지만, 이 패키지의 개발 환경에서 실제 발화는 확인하지 않았습니다. 쓰기 전에 새 세션에서 한 번 확인하세요.
+- 종료 훅은 메인 에이전트가 턴을 끝낼 때만 불립니다. 쉬는 세션과 닫힌 창은 감시기를 켠 캠페인에서만 이어지고, 컴퓨터나 WSL이 꺼지면 아무것도 돌지 않습니다.
+- 감시기는 Linux(`/proc`, systemd 사용자 유닛)에서만 지원합니다. 실제 시험은 아주 작은 cell로 했습니다. 나머지 한계는 `references/watch.md`에 있습니다.
+- 훅의 발화는 Codex 0.179.0에서 확인했습니다. 다른 판과 하네스에서는 새 세션에서 한 번 확인하세요.
 - Windows는 지원하지 않습니다(`fcntl`).
 
 ## 출처

@@ -12,6 +12,8 @@ plan은 큰 분류(범위, 검사와 기준, 검토 표시, 상한)만 정한다
 | 접근 방법을 바꾼다 | 상한이나 검토 표시를 바꾼다 |
 | | 권한 확대, 원격 발행, 파괴적 변경 |
 
+`decisions.cell_changes`가 `ask`인 캠페인은 cell의 추가·취소도 사람이 정한다. 나누기가 cell을 새로 만들면 추가다. 묶음 이동은 스스로 한다. 절차는 [watch.md](watch.md)의 "cell 추가·취소"에 있다.
+
 ## 스스로 하는 조정
 
 - **새 cell**: `cell add <spec.json>`. 입력은 `cell`, `goal`, `group`, `parent`, `needs`, `reason`과 단계별 증명(`prepare`, `change`의 `check`·`expect`), 선택 `type`(`build`·`verify`·`diagnose`·`measure`, `type_enforced: true`이면 필수)·`run`·`requires`다. 선언에 없는 묶음이면 `group_checks`(선언에 있는 검사의 id; `run.plan`을 가진 `verify` 셀이면 빈 목록 허용)로 새 묶음을 함께 만든다.
@@ -44,8 +46,9 @@ plan은 큰 분류(범위, 검사와 기준, 검토 표시, 상한)만 정한다
 - `hitl open --cell <cell> --kind <종류> --question <물음>`. 그 cell이 `waiting`이 된다. 묶음의 gate에 대한 결정이면 `--group`, 마지막 전체 검증이면 `--final`을 쓴다. 통과한 gate에는 `--group`을 쓸 수 없다. 그때는 `--cell`을 쓴다. 실행 중인 gate에도 쓸 수 없다. 끝난 뒤에 넘긴다.
 - 물음은 사용자가 그것만 읽고 답할 수 있게 쓴다: 무엇을 정해야 하는가, 고를 수 있는 길, 각 길의 결과.
 - **사람에게 넘기면 그 cell만 기다린다. 시한이 없다.** 다른 cell을 계속한다. 시간이 지났다는 이유로 스스로 정하지 않는다.
-- 스스로 풀 수 없는 일을 붙들지 않는다. 넘기고 다음 일로 간다.
+- 스스로 풀 수 없는 일을 붙들지 않는다. 넘기고 다음 일로 간다. "BLOCKED"라고 말하거나 적는 것은 넘긴 것이 아니다. `hitl open`의 응답에 남은 할 일(`actionable`)이 온다.
+- 사용자가 미리 허락한 종류의 결정은 `approval add`로 기록해 둔다([watch.md](watch.md)의 "결정과 사전승인").
 - 기다리는 결정은 `status`의 `waiting`에 있고 브리핑의 맨 위에 둔다.
-- 사용자가 답하면 `hitl answer <id> --ref <근거>`로 기록한다. 근거는 그 답이 적힌 곳(과업 문서의 위치)이다. 상한에 걸려 넘긴 결정에 사용자가 한 번 더 허용하면 `--allow`를 붙인다. 그 상한이 한 번 늘어난다.
+- 사용자가 답하면 `hitl answer <id> --ref <근거>`로 기록한다. 근거는 그 답이 적힌 곳(과업 문서의 위치)이다. 상한에 걸려 넘긴 결정에 사용자가 한 번 더 허용하면 `--allow`를 붙인다. 그 상한이 한 번 늘어난다. cell 추가·취소의 결정(`cell-change`)은 승낙일 때 `--allow`를 붙인다.
 - 실행기가 스스로 넘기는 것: 강제 재실행의 상한(`forced-rerun-cap`), 실행 실패의 상한(`exec-retry-cap`), 스스로 만드는 cell의 상한(`auto-cell-cap`).
 - 멈춘 cell(`stopped`)은 사용자의 승인이 있어야 다시 연다: `cell resume <cell> --ref <근거>`.

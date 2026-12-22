@@ -767,7 +767,7 @@ Rust에만 있는 시험
 | DecisionTests | `cell_change_asks_and_others_continue` | `tests/watch_setup.rs` |  |
 | DecisionTests | `approval_closed_kinds` | `tests/watch_setup.rs` |  |
 | DecisionTests | `briefing_minutes_win_over_hours` | `tests/watch_setup.rs` |  |
-| DocumentedCommands | `commands_and_flags_of_the_skill_exist` | `tests/documented_commands.rs` | argparse 내부 대신 `pm`의 인자 오류 문구로 명령·옵션·선택지를 묻는다. `references/watch.md`와 1.5.0 SKILL.md는 c21이 쓰므로 `#[ignore]`를 붙였다. c21이 문서를 쓴 뒤 떼야 한다 |
+| DocumentedCommands | `commands_and_flags_of_the_skill_exist` | `tests/documented_commands.rs` | argparse 내부 대신 `pm`의 인자 오류 문구로 명령·옵션·선택지를 묻는다. 문서가 생긴 c21에서 `#[ignore]`를 뗐다 |
 
 ### 검사
 
@@ -784,3 +784,9 @@ Rust에만 있는 시험
 | 2.4.0 실행 파일로 이 판이 쓴 인스턴스(`decisions`, `every_minutes`, `watch.json`)에 `status` | `ok: true`, 키 12개가 모두 이 판의 출력에도 있다 |
 
 `verify_plan_close_import`의 차이는 이번에 옮긴 기능이 아니다. 2.4.0부터 `tar`/`tar.gz` overlay를 외부 프로그램 `tar`와 `gzip`으로 읽는데, 대조 도구가 만든 PATH에 둘이 없다. 원본은 표준 라이브러리로 읽는다. 그래서 `tar`나 `gzip`이 없는 기계에서는 이 판의 `verify plan --overlay-ref <묶음>`이 종료 2로 끝난다.
+
+### 문서와 패키징
+
+- 판은 2.5.0이다. `SKILL.md`, `README.md`, `references/`의 여섯 문서는 원본의 1.4.0→1.5.0 변경을 이 판의 문서에 삼방 병합했고, `references/watch.md`는 새로 옮겼다. 원본과 다른 것은 실행 명령, 설치(`cargo build --release --locked`), 판, 폴더 구조뿐이다.
+- `tests/documented_commands.rs`는 문서에 적힌 명령, 옵션, 선택지를 `pm`이 받아들이는지 본다.
+- 대조 도구의 PATH에 `tar`와 `gzip`을 더했다. 위 표의 `PARITY-FAIL`은 그 전의 결과다. 더한 뒤에는 119 사례와 음성 대조 17건이 모두 맞아 `PARITY-PASS`다.

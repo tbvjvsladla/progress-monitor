@@ -1,7 +1,7 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
@@ -9,7 +9,7 @@
     ".cache",
     "target"
   ],
-  "file_count": 82,
+  "file_count": 116,
   "files": [
     {
       "path": ".gitattributes",
@@ -38,27 +38,27 @@
     },
     {
       "path": "PORTING.md",
-      "bytes": 79157,
+      "bytes": 99480,
       "mode": "0644"
     },
     {
       "path": "README.md",
-      "bytes": 19412,
+      "bytes": 21063,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 14203,
+      "bytes": 17208,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 34661,
+      "bytes": 36408,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/_template/campaign.json",
-      "bytes": 2913,
+      "bytes": 3051,
       "mode": "0644"
     },
     {
@@ -158,12 +158,12 @@
     },
     {
       "path": "references/contract.md",
-      "bytes": 3827,
+      "bytes": 4005,
       "mode": "0644"
     },
     {
       "path": "references/direction.md",
-      "bytes": 5926,
+      "bytes": 6532,
       "mode": "0644"
     },
     {
@@ -173,17 +173,22 @@
     },
     {
       "path": "references/hooks.md",
-      "bytes": 6231,
+      "bytes": 8075,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 10772,
+      "bytes": 11563,
       "mode": "0644"
     },
     {
       "path": "references/verify.md",
       "bytes": 13254,
+      "mode": "0644"
+    },
+    {
+      "path": "references/watch.md",
+      "bytes": 20724,
       "mode": "0644"
     },
     {
@@ -198,7 +203,7 @@
     },
     {
       "path": "src/bin/pm.rs",
-      "bytes": 1845,
+      "bytes": 1848,
       "mode": "0644"
     },
     {
@@ -213,27 +218,32 @@
     },
     {
       "path": "src/campaign.rs",
-      "bytes": 31238,
+      "bytes": 31265,
       "mode": "0644"
     },
     {
       "path": "src/checks.rs",
-      "bytes": 19081,
+      "bytes": 20906,
       "mode": "0644"
     },
     {
       "path": "src/cli.rs",
-      "bytes": 24037,
+      "bytes": 15525,
       "mode": "0644"
     },
     {
       "path": "src/commands.rs",
-      "bytes": 79680,
+      "bytes": 82740,
+      "mode": "0644"
+    },
+    {
+      "path": "src/decisions.rs",
+      "bytes": 9751,
       "mode": "0644"
     },
     {
       "path": "src/error.rs",
-      "bytes": 2167,
+      "bytes": 2648,
       "mode": "0644"
     },
     {
@@ -243,12 +253,12 @@
     },
     {
       "path": "src/hook.rs",
-      "bytes": 13673,
+      "bytes": 16802,
       "mode": "0644"
     },
     {
       "path": "src/init.rs",
-      "bytes": 6842,
+      "bytes": 7432,
       "mode": "0644"
     },
     {
@@ -262,8 +272,13 @@
       "mode": "0644"
     },
     {
+      "path": "src/leaves.rs",
+      "bytes": 14137,
+      "mode": "0644"
+    },
+    {
       "path": "src/lib.rs",
-      "bytes": 2653,
+      "bytes": 3002,
       "mode": "0644"
     },
     {
@@ -293,7 +308,7 @@
     },
     {
       "path": "src/lock.rs",
-      "bytes": 2065,
+      "bytes": 2637,
       "mode": "0644"
     },
     {
@@ -308,7 +323,7 @@
     },
     {
       "path": "src/pause.rs",
-      "bytes": 7600,
+      "bytes": 6813,
       "mode": "0644"
     },
     {
@@ -318,7 +333,7 @@
     },
     {
       "path": "src/proc.rs",
-      "bytes": 15926,
+      "bytes": 21632,
       "mode": "0644"
     },
     {
@@ -338,28 +353,148 @@
     },
     {
       "path": "src/status.rs",
-      "bytes": 27260,
+      "bytes": 28659,
       "mode": "0644"
     },
     {
       "path": "src/time.rs",
-      "bytes": 19246,
+      "bytes": 21522,
       "mode": "0644"
     },
     {
       "path": "src/verify.rs",
-      "bytes": 117934,
+      "bytes": 117937,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/action.rs",
+      "bytes": 3418,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/apply.rs",
+      "bytes": 12646,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/artifacts.rs",
+      "bytes": 6989,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/commands.rs",
+      "bytes": 13923,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/hooks.rs",
+      "bytes": 8159,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/host.rs",
+      "bytes": 8323,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/ladder.rs",
+      "bytes": 16804,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/live.rs",
+      "bytes": 3980,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/message.rs",
+      "bytes": 11035,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/mod.rs",
+      "bytes": 1198,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/notice.rs",
+      "bytes": 2713,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/report.rs",
+      "bytes": 7405,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/session.rs",
+      "bytes": 11303,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/snapshot.rs",
+      "bytes": 4693,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/state.rs",
+      "bytes": 9747,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/subagents.rs",
+      "bytes": 12480,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/tick.rs",
+      "bytes": 3400,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/units.rs",
+      "bytes": 8886,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/verdict.rs",
+      "bytes": 17924,
+      "mode": "0644"
+    },
+    {
+      "path": "src/watch/worker.rs",
+      "bytes": 16462,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/common/chat.rs",
+      "bytes": 12329,
       "mode": "0644"
     },
     {
       "path": "tests/common/mod.rs",
-      "bytes": 25134,
+      "bytes": 30505,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/common/watch.rs",
+      "bytes": 12686,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/documented_commands.rs",
+      "bytes": 7479,
       "mode": "0644"
     },
     {
       "path": "tests/final_run.rs",
       "bytes": 3906,
       "mode": "0644"
+    },
+    {
+      "path": "tests/fixtures/fake_program.sh",
+      "bytes": 1021,
+      "mode": "0755"
     },
     {
       "path": "tests/fixtures/flow_cases.jsonl",
@@ -419,6 +554,41 @@
     {
       "path": "tests/verify.rs",
       "bytes": 31272,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_chat.rs",
+      "bytes": 19205,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_host.rs",
+      "bytes": 7159,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_progress.rs",
+      "bytes": 12514,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_setup.rs",
+      "bytes": 9816,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_subagents.rs",
+      "bytes": 11475,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_trials.rs",
+      "bytes": 6782,
+      "mode": "0644"
+    },
+    {
+      "path": "tests/watch_worker.rs",
+      "bytes": 14005,
       "mode": "0644"
     }
   ]
