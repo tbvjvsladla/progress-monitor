@@ -1744,7 +1744,8 @@ class DeadWatcherAndPermissionTests(unittest.TestCase):
                 again = ["watch", "bind", "--harness", harness, "--session", SESSION, "--pid"]
                 chat.sb.ok(*again, str(sleeper(self).pid))
                 bound = chat.sb.watch()["bound"]
-                running = functools.partial(sys.modules["pm_watch"].running_subagents, alive=True, tracked={}, stall_s=1200)
+                running = functools.partial(sys.modules["pm_watch"].running_subagents, alive=True, tracked={},
+                                            limits={"stall_s": 1200, "budget_s": 5400})
                 with mock.patch.object(sys.modules["pm_watch"], "transcript_held", return_value=None):
                     self.assertEqual(running({**bound, "opened": None}, moment=chat.at(60))[0], ["kid1"])
                     self.assertEqual(running(bound, moment=chat.at(60))[0], [])
@@ -1781,6 +1782,22 @@ class DeadWatcherAndPermissionTests(unittest.TestCase):
                 with mock.patch.object(sys.modules["pm_watch"], "harness_process", return_value=sleeper(self).pid):
                     chat.sb.hook(SESSION, "claude", transcript_path=str(chat.record))
                 for minute in range(35, 90, 5):
+                    chat.tick(minute)
+                self.assertTrue(chat.sb.workers())
+
+    def test_a_dead_subagent_holds_an_older_window_only_for_the_phase_budget(self):
+        for harness in ("claude", "codex"):          # the session was resumed in a window that was open all along
+            with self.subTest(harness=harness):
+                chat = Delegating(self, harness)
+                chat.tick(5)
+                chat.claim()
+                chat.launch("kid1")
+                chat.calls_tool("kid1", 6)
+                for minute in range(10, 95, 5):
+                    chat.tick(minute)
+                self.assertEqual(chat.sb.workers(), [])
+                self.assertIsNone(chat.sb.hook(SESSION, harness))
+                for minute in range(100, 180, 5):
                     chat.tick(minute)
                 self.assertTrue(chat.sb.workers())
 

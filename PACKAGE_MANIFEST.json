@@ -172,7 +172,7 @@
     },
     {
       "path": "references/watch.md",
-      "bytes": 20404,
+      "bytes": 20731,
       "mode": "0644"
     },
     {
@@ -192,7 +192,7 @@
     },
     {
       "path": "scripts/pm_watch.py",
-      "bytes": 101778,
+      "bytes": 101843,
       "mode": "0644"
     },
     {
@@ -217,7 +217,7 @@
     },
     {
       "path": "tests/test_watch.py",
-      "bytes": 91089,
+      "bytes": 91944,
       "mode": "0644"
     }
   ]

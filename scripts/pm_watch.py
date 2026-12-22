@@ -454,11 +454,12 @@ def codex_subagents(bound: dict, moment: str) -> dict[str, Path]:
 
 
 def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: str,
-                      stall_s: float) -> tuple[list[str], dict]:
+                      limits: dict) -> tuple[list[str], dict]:
     """The subagents that count as the chat working, and what to remember about their records.
 
     One whose record has not grown for `stall_s` no longer counts, unless a tool call of it has no result yet
-    (`blocked`); none counts once the window is closed. A record not seen at this size is aged by its file time,
+    (`blocked`), which counts until `budget_s`: the record of a dead subagent looks the same, and it must not
+    hold the campaign for good. None counts once the window is closed. A record not seen at this size is aged by its file time,
     so a subagent nobody has tracked (the watcher is dead) ages too. A record last written before the window
     process started belongs to a process that is gone.
     """
@@ -483,8 +484,9 @@ def running_subagents(bound: dict, alive: bool | None, tracked: dict, moment: st
             grown_at = known["grown_at"]
         else:
             grown_at = written
-        quiet = seconds_between(grown_at, moment) >= stall_s
-        blocked = quiet and open_call(bound["harness"], record)
+        age = seconds_between(grown_at, moment)
+        quiet = age >= limits["stall_s"]
+        blocked = quiet and age < limits["budget_s"] and open_call(bound["harness"], record)
         seen[name] = {"size": size, "grown_at": grown_at, "blocked": blocked}
         if blocked or not quiet:
             running.append(name)
@@ -814,8 +816,7 @@ def gather(camp: pm.Campaign, state: dict, moment: str) -> dict:
         session.update(harness=bound["harness"], alive=session_alive(bound))
     limits, tracked = config(camp), {}
     if session:
-        session["running"], tracked = running_subagents(bound, session["alive"], state["subagents"], moment,
-                                                        limits["stall_s"])
+        session["running"], tracked = running_subagents(bound, session["alive"], state["subagents"], moment, limits)
     items = [{**{k: item.get(k) for k in ("kind", "text", "command", "cell", "phase", "group")},
               "identity": identity(item)} for item in pm.actionable(camp)]
     return {
@@ -1663,8 +1664,7 @@ def stop_hook_holds(camp: pm.Campaign) -> bool:
                    "alive": session_alive(bound)}
     if state["paused"] or stopped_by_user(state, session):
         return True
-    if session and running_subagents(bound, session["alive"], state["subagents"], moment,
-                                     config(camp)["stall_s"])[0]:
+    if session and running_subagents(bound, session["alive"], state["subagents"], moment, config(camp))[0]:
         return True
     working = bool(worker) and (worker.get("intent") or probe_worker(camp, worker)["running"])
     return working or bool(live_waits(state, moment))
