@@ -688,6 +688,8 @@ Rust에만 있는 시험
 | WorkerControlTests | `claude_terminal_event_fields` | `tests/watch_worker.rs` | `failure_kind` 직접 호출 대신 작업자 출력을 두고 tick 뒤 `watch.json`의 `executor.kind`를 본다 |
 | WorkerControlTests | `artifact_clears_the_executor_backoff` | `tests/watch_worker.rs` |  |
 | PermissionTests | `codex_worker_may_write_the_campaign_target_and_git` | `tests/watch_worker.rs` |  |
+| PermissionTests | `codex_worker_follows_the_project_settings_by_default` | `tests/watch_worker.rs` |  |
+| PermissionTests | `a_chosen_read_only_worker_gets_no_folders` | `tests/watch_worker.rs` |  |
 | PermissionTests | `wide_permission_needs_a_recorded_policy` | `tests/watch_worker.rs` |  |
 | PermissionTests | `install_warns_when_the_worker_may_not_write` | `tests/watch_worker.rs` |  |
 | NamespaceTests | `a_gate_in_an_unresolvable_namespace_is_not_dead` | `tests/watch_worker.rs` |  |
@@ -792,3 +794,4 @@ Rust에만 있는 시험
 - 위 「검사」 표는 문서와 패키징을 바꾸기 전의 결과다.
 - 대조 도구의 PATH에 `tar`와 `gzip`을 더했다. 위 표의 `PARITY-FAIL`은 그 전의 결과다. 더한 뒤에는 119 사례와 음성 대조 17건이 모두 맞아 `PARITY-PASS`다.
 - 이식 검토 뒤 두 곳을 원본에 맞췄다. 종료 알림은 정규식 대신 문자열 찾기로 읽는다(`fancy-regex`는 수십만 글자에서 되추적 한도에 걸린다). 세션 기록의 줄은 CR 하나로도 끝난다. 대조 사례 `end_notices_of_any_shape`, `record_lines_ended_by_a_bare_return`과 `tests/watch_subagents.rs`의 시험 두 건이 이를 본다. 대조 사례는 모두 121건이다.
+- 그 뒤 원본과 함께 작업자 권한의 기본값을 하네스의 설정을 따르는 것으로 바꿨다. 위 대응표에 `PermissionTests` 두 건을 더했고, 권한 값마다 작업자의 명령을 비교하는 대조 사례 네 건(`worker_*`)을 더해 모두 125건이다.

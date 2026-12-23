@@ -230,7 +230,8 @@ fn permissions_of(harness: &str) -> &'static [&'static str] {
     }
 }
 
-/// What a worker of this harness may do. A wide value needs the recorded `policy set` of the person.
+/// What a worker of this harness may do, or `None` to leave it to the settings of the harness.
+/// A wide value here needs the recorded `policy set` of the person.
 pub fn worker_permission(camp: &mut Campaign, harness: &str) -> Res<Option<String>> {
     let allowed = permissions_of(harness);
     let recorded = camp
@@ -243,7 +244,7 @@ pub fn worker_permission(camp: &mut Campaign, harness: &str) -> Res<Option<Strin
         return Ok(recorded);
     }
     let Some(chosen) = chosen(&worker_settings(camp)?, "permission") else {
-        return Ok((harness == "codex").then(|| "workspace-write".to_string()));
+        return Ok(None);
     };
     if !allowed.contains(&chosen.as_str()) {
         return Err(PmError::usage(format!(
@@ -295,13 +296,14 @@ fn worker_command(camp: &mut Campaign, harness: &str, prompt: &str) -> Res<Vec<S
         if let Some(effort) = effort {
             command.extend(["-c".into(), format!("model_reasoning_effort={effort}")]);
         }
+        // A project without settings gets the same folders as `workspace-write`.
+        let adds_folders = matches!(permission.as_deref(), None | Some("workspace-write"));
         if let Some(permission) = permission {
-            let writes_workspace = permission == "workspace-write";
             command.extend(["--sandbox".into(), permission]);
-            if writes_workspace {
-                for folder in writable_folders(camp)? {
-                    command.extend(["--add-dir".into(), folder]);
-                }
+        }
+        if adds_folders {
+            for folder in writable_folders(camp)? {
+                command.extend(["--add-dir".into(), folder]);
             }
         }
         command.push(prompt.to_string());

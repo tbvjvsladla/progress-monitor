@@ -295,28 +295,58 @@ fn artifact_clears_the_executor_backoff() {
 
 // -- Permission
 
+/// The values the last worker command gives to one option.
+fn given(sb: &Watch, option: &str) -> BTreeSet<String> {
+    last_command(sb)
+        .windows(2)
+        .filter(|pair| pair[0] == option)
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
 #[test]
 fn codex_worker_may_write_the_campaign_target_and_git() {
+    let folders = |sb: &Watch| {
+        let target = canonical(&sb.target);
+        let git = format!("{target}/.git");
+        BTreeSet::from([canonical(&sb.base), target, git])
+    };
     let sb = Watch::new();
     stalled(&sb);
-    let command = last_command(&sb);
-    let after = |option: &str| -> BTreeSet<String> {
-        command
-            .windows(2)
-            .filter(|pair| pair[0] == option)
-            .map(|pair| pair[1].clone())
-            .collect()
-    };
+    assert_eq!(given(&sb, "--add-dir"), folders(&sb));
+    let worker = json!({"harness": "codex", "permission": "workspace-write"});
+    let chosen = Watch::make(true, None, json!({"worker": worker}));
+    stalled(&chosen);
     assert_eq!(
-        after("--sandbox"),
+        given(&chosen, "--sandbox"),
         BTreeSet::from(["workspace-write".to_string()])
     );
-    let target = canonical(&sb.target);
-    let git = format!("{target}/.git");
+    assert_eq!(given(&chosen, "--add-dir"), folders(&chosen));
+}
+
+#[test]
+fn codex_worker_follows_the_project_settings_by_default() {
+    let sb = Watch::new();
+    stalled(&sb);
+    assert!(!last_command(&sb).contains(&"--sandbox".to_string()));
+    let out = Watch::new().ok(&["watch", "install"]);
     assert_eq!(
-        after("--add-dir"),
-        BTreeSet::from([canonical(&sb.base), target, git])
+        out["worker_permission"],
+        json!({"harness": "codex", "value": "harness-default"})
     );
+}
+
+#[test]
+fn a_chosen_read_only_worker_gets_no_folders() {
+    let sb = Watch::new();
+    let set = ["policy", "set", "--worker-permission", "read-only"];
+    sb.ok(&[&set[..], &["--ref", "chat: look only"]].concat());
+    stalled(&sb);
+    assert_eq!(
+        given(&sb, "--sandbox"),
+        BTreeSet::from(["read-only".to_string()])
+    );
+    assert_eq!(given(&sb, "--add-dir"), BTreeSet::new());
 }
 
 #[test]

@@ -38,7 +38,7 @@
     },
     {
       "path": "PORTING.md",
-      "bytes": 99994,
+      "bytes": 100484,
       "mode": "0644"
     },
     {
@@ -188,7 +188,7 @@
     },
     {
       "path": "references/watch.md",
-      "bytes": 20724,
+      "bytes": 21269,
       "mode": "0644"
     },
     {
@@ -463,7 +463,7 @@
     },
     {
       "path": "src/watch/worker.rs",
-      "bytes": 16462,
+      "bytes": 16552,
       "mode": "0644"
     },
     {
@@ -588,7 +588,7 @@
     },
     {
       "path": "tests/watch_worker.rs",
-      "bytes": 14005,
+      "bytes": 15072,
       "mode": "0644"
     }
   ]
