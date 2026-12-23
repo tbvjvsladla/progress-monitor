@@ -674,7 +674,9 @@ def probe_worker(camp: pm.Campaign, worker: dict) -> dict:
 
 
 def worker_permission(camp: pm.Campaign, harness: str) -> str | None:
-    """What a worker of this harness may do. A wide value needs the recorded `policy set` of the person."""
+    """What a worker of this harness may do, or None to leave it to the settings of the harness.
+
+    A wide value here needs the recorded `policy set` of the person."""
     recorded = next((e["worker_permission"] for e in reversed(camp.events())
                      if e.get("event") == "policy-set" and e.get("worker_permission")), None)
     if recorded in PERMISSIONS[harness]:
@@ -686,7 +688,7 @@ def worker_permission(camp: pm.Campaign, harness: str) -> str | None:
         if chosen in WIDE_PERMISSIONS:
             raise pm.Usage(f"watch.worker.permission {chosen!r} needs `policy set --worker-permission` with --ref")
         return chosen
-    return "workspace-write" if harness == "codex" else None
+    return None
 
 
 def writable_folders(camp: pm.Campaign) -> list[str]:
@@ -707,8 +709,8 @@ def worker_command(camp: pm.Campaign, harness: str, prompt: str) -> list[str]:
         command = ["codex", "exec", "--json"]
         command += ["-m", model] if model else []
         command += ["-c", f"model_reasoning_effort={effort}"] if effort else []
-        command += ["--sandbox", permission]
-        if permission == "workspace-write":
+        command += ["--sandbox", permission] if permission else []
+        if permission in (None, "workspace-write"):      # a project without settings gets the same folders
             command += [word for folder in writable_folders(camp) for word in ("--add-dir", folder)]
         return [*command, prompt]
     command = [harness, "-p", prompt]

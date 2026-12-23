@@ -808,13 +808,31 @@ class PermissionTests(unittest.TestCase):
         sb.tick(25)
         return shlex.split(sb.workers()[-1][-3])
 
+    def added(self, command: list[str]) -> set[str]:
+        return {command[i + 1] for i, word in enumerate(command) if word == "--add-dir"}
+
     def test_codex_worker_may_write_the_campaign_target_and_git(self):
         sb = Watch(self)
-        command = self.command(sb)
-        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
-        added = {command[i + 1] for i, word in enumerate(command) if word == "--add-dir"}
         target = sb.target.resolve()
-        self.assertEqual(added, {str(sb.base.resolve()), str(target), str(target / ".git")})
+        folders = {str(sb.base.resolve()), str(target), str(target / ".git")}
+        self.assertEqual(self.added(self.command(sb)), folders)
+        chosen = Watch(self)
+        chosen.edit_decl(lambda d: d["watch"].update(worker={"harness": "codex", "permission": "workspace-write"}))
+        command = self.command(chosen)
+        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
+        self.assertEqual(len(self.added(command)), 3)
+
+    def test_codex_worker_follows_the_project_settings_by_default(self):
+        self.assertNotIn("--sandbox", self.command(Watch(self)))
+        out = Watch(self).ok("watch", "install")
+        self.assertEqual(out["worker_permission"], {"harness": "codex", "value": "harness-default"})
+
+    def test_a_chosen_read_only_worker_gets_no_folders(self):
+        sb = Watch(self)
+        sb.ok("policy", "set", "--worker-permission", "read-only", "--ref", "chat: look only")
+        command = self.command(sb)
+        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+        self.assertEqual(self.added(command), set())
 
     def test_wide_permission_needs_a_recorded_policy(self):
         sb = Watch(self, worker=None)
