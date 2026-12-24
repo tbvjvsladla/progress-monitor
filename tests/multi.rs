@@ -1046,3 +1046,191 @@ fn resource_lease_and_heartbeat_reject_non_finite_and_overflow_ttl() {
     );
     sb.unset_env("PM_NOW");
 }
+
+#[test]
+fn pre_tool_hook_live_agy_tool_call_payloads() {
+    let sb = Sandbox::new();
+    add_campaign(&sb, "camp-b", "target-b");
+    sb.ok(&["--instance", "camp-b", "open"]);
+    fs::write(
+        sb.tmp.join("skill-activation.yaml"),
+        concat!(
+            "schema_version: 1\n",
+            "skills:\n",
+            "  code-review: off\n",
+            "  anti-code-slop: off\n",
+            "  deepeval-pack: off\n",
+            "mcp:\n",
+            "  deepeval-pack:\n",
+            "    server: deepeval\n",
+        ),
+    )
+    .expect("write knob");
+    Sandbox::write(
+        &sb.base.join("camp").join("activation.json"),
+        &json!({
+            "mode": "manifest",
+            "state": "open",
+            "requested": ["code-review"],
+            "manifest": {"code-review": {"entrypoint": "skills/code-review/SKILL.md"}},
+        }),
+    );
+    Sandbox::write(
+        &sb.base.join("camp-b").join("activation.json"),
+        &json!({
+            "mode": "manifest",
+            "state": "open",
+            "requested": ["deepeval-pack"],
+            "manifest": {"deepeval-pack": {"entrypoint": "skills/deepeval-pack/SKILL.md"}},
+        }),
+    );
+
+    let live_proc = Sleeper::start();
+    let pid_str = live_proc.pid().to_string();
+    sb.ok(&[
+        "session",
+        "bind",
+        "--instance",
+        "camp",
+        "--harness",
+        "agy",
+        "--session",
+        "agy-live-a",
+        "--pid",
+        &pid_str,
+    ]);
+    sb.ok(&[
+        "session",
+        "bind",
+        "--instance",
+        "camp-b",
+        "--harness",
+        "agy",
+        "--session",
+        "agy-live-b",
+    ]);
+
+    // read_file: selected skill path allowed, unselected skill path denied
+    let (c1, o1) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-a",
+            "toolCall": {
+                "id": "tc-1",
+                "name": "read_file",
+                "args": {"Path": "skills/code-review/SKILL.md"},
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c1, 0);
+    assert_eq!(o1.expect("allow")["decision"], "allow");
+
+    let (c2, o2) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-a",
+            "toolCall": {
+                "id": "tc-2",
+                "name": "read_file",
+                "args": {"Path": "skills/anti-code-slop/SKILL.md"},
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c2, 0);
+    assert_eq!(o2.expect("deny")["decision"], "deny");
+
+    // call_mcp_tool: deepeval denied on camp, allowed on camp-b, and JSON-string args handled
+    let (c3, o3) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-a",
+            "toolCall": {
+                "id": "tc-3",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "deepeval", "ToolName": "eval"},
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c3, 0);
+    assert_eq!(o3.expect("deny")["decision"], "deny");
+
+    let (c4, o4) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-b",
+            "toolCall": {
+                "id": "tc-4",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "deepeval", "ToolName": "eval"},
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c4, 0);
+    assert_eq!(o4.expect("allow")["decision"], "allow");
+
+    let (c5, o5) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-a",
+            "toolCall": {
+                "id": "tc-5",
+                "toolName": "call_mcp_tool",
+                "args": "{\"ServerName\": \"deepeval\", \"ToolName\": \"eval\"}",
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c5, 0);
+    assert_eq!(o5.expect("deny")["decision"], "deny");
+
+    // Handover requested on camp: non-yield run_command denied, session yield allowed
+    let req = sb.ok(&[
+        "session",
+        "handover",
+        "--instance",
+        "camp",
+        "--harness",
+        "claude",
+        "--session",
+        "cl-next",
+        "--ref",
+        "user-ok",
+    ]);
+    assert_eq!(req["outcome"], "handover-requested");
+
+    let (c6, o6) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-a",
+            "toolCall": {
+                "id": "tc-6",
+                "name": "run_command",
+                "args": {"CommandLine": "git status"},
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c6, 0);
+    assert_eq!(o6.expect("deny")["decision"], "deny");
+
+    let (c7, o7) = sb.pm_stdin(
+        &["pre-tool-hook", "--harness", "agy"],
+        &json!({
+            "conversationId": "agy-live-a",
+            "toolCall": {
+                "id": "tc-7",
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "pm session yield --instance camp --harness agy --session agy-live-a"
+                },
+            },
+        })
+        .to_string(),
+    );
+    assert_eq!(c7, 0);
+    assert_eq!(o7.expect("allow")["decision"], "allow");
+}

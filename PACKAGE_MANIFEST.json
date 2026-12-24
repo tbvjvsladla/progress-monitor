@@ -323,7 +323,7 @@
     },
     {
       "path": "src/multi.rs",
-      "bytes": 112010,
+      "bytes": 112835,
       "mode": "0644"
     },
     {
@@ -533,7 +533,7 @@
     },
     {
       "path": "tests/multi.rs",
-      "bytes": 30190,
+      "bytes": 35542,
       "mode": "0644"
     },
     {

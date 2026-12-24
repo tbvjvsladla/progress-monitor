@@ -2912,10 +2912,21 @@ fn collect_strings(value: &Value, depth: usize, out: &mut Vec<String>) {
 }
 
 fn extract_tool_name(payload: &Obj) -> String {
+    let tool_call = payload.part("toolCall");
     let raw = payload
         .get("tool_name")
         .filter(|v| truthy(v))
         .or_else(|| payload.get("toolName").filter(|v| truthy(v)))
+        .or_else(|| {
+            tool_call
+                .and_then(|tc| tc.get("name"))
+                .filter(|v| truthy(v))
+        })
+        .or_else(|| {
+            tool_call
+                .and_then(|tc| tc.get("toolName"))
+                .filter(|v| truthy(v))
+        })
         .or_else(|| payload.get("tool").filter(|v| truthy(v)))
         .or_else(|| payload.get("stepType").filter(|v| truthy(v)))
         .or_else(|| {
@@ -2934,17 +2945,33 @@ fn extract_tool_name(payload: &Obj) -> String {
     }
 }
 
+fn parse_tool_input_value(val: &Value) -> Option<Obj> {
+    match val {
+        Value::Object(map) => Some(map.clone()),
+        Value::String(s) if !strip(s).is_empty() => match parse_or_skip(s) {
+            Ok(Some(Value::Object(parsed))) => Some(parsed),
+            Ok(Some(_)) => None,
+            Ok(None) | Err(_) => Some(obj([("raw", Value::from(s.as_str()))])),
+        },
+        _ => None,
+    }
+}
+
 fn extract_tool_input(payload: &Obj) -> Obj {
     for key in ["tool_input", "toolInput", "input", "arguments", "tool_info"] {
-        match payload.get(key) {
-            Some(Value::Object(map)) => return map.clone(),
-            Some(Value::String(s)) if !strip(s).is_empty() => {
-                if let Ok(Some(Value::Object(parsed))) = parse_or_skip(s) {
+        if let Some(val) = payload.get(key) {
+            if let Some(parsed) = parse_tool_input_value(val) {
+                return parsed;
+            }
+        }
+    }
+    if let Some(tool_call) = payload.part("toolCall") {
+        for key in ["args", "input", "arguments"] {
+            if let Some(val) = tool_call.get(key) {
+                if let Some(parsed) = parse_tool_input_value(val) {
                     return parsed;
                 }
-                return obj([("raw", Value::from(s.as_str()))]);
             }
-            _ => {}
         }
     }
     Obj::new()
