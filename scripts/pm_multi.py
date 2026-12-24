@@ -1574,12 +1574,16 @@ def _collect_strings(value: object, depth: int = 0) -> list[str]:
 
 
 def _extract_tool_name(payload: dict) -> str:
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    tool_info = payload.get("tool_info") if isinstance(payload.get("tool_info"), dict) else {}
     raw = (
         payload.get("tool_name")
         or payload.get("toolName")
+        or tool_call.get("name")
+        or tool_call.get("toolName")
         or payload.get("tool")
         or payload.get("stepType")
-        or ((payload.get("tool_info") or {}).get("tool_name") if isinstance(payload.get("tool_info"), dict) else "")
+        or tool_info.get("tool_name")
         or ""
     )
     name = str(raw).strip()
@@ -1590,8 +1594,13 @@ def _extract_tool_name(payload: dict) -> str:
 
 
 def _extract_tool_input(payload: dict) -> dict:
-    for key in ("tool_input", "toolInput", "input", "arguments", "tool_info"):
-        val = payload.get(key)
+    candidates: list[object] = [
+        payload.get(key) for key in ("tool_input", "toolInput", "input", "arguments", "tool_info")
+    ]
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        candidates.extend([tool_call.get("args"), tool_call.get("input"), tool_call.get("arguments")])
+    for val in candidates:
         if isinstance(val, dict):
             return val
         if isinstance(val, str) and val.strip():

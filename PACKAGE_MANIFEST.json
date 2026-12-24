@@ -192,7 +192,7 @@
     },
     {
       "path": "scripts/pm_multi.py",
-      "bytes": 72151,
+      "bytes": 72564,
       "mode": "0644"
     },
     {
@@ -217,7 +217,7 @@
     },
     {
       "path": "tests/test_pm.py",
-      "bytes": 133757,
+      "bytes": 138233,
       "mode": "0644"
     },
     {

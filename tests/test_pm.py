@@ -2506,6 +2506,110 @@ class MultiCampaignTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn("CROSS_LINT OK", done.stdout)
 
+    def test_agy_pre_tool_use_live_tool_call_payload(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  deepeval-pack: off\n"
+            "mcp:\n"
+            "  deepeval-pack:\n"
+            "    server: deepeval\n",
+            encoding="utf-8",
+        )
+        sb.write(sb.inst / "activation.json", {
+            "mode": "manifest",
+            "state": "open",
+            "requested": ["code-review"],
+            "manifest": {"code-review": {"entrypoint": "skills/code-review/SKILL.md"}},
+        })
+        sb.write(sb.base / "camp-b" / "activation.json", {
+            "mode": "manifest",
+            "state": "open",
+            "requested": ["deepeval-pack"],
+        })
+
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "agy", "--session", "agy-a")
+        sb.ok("session", "bind", "--instance", "camp-b", "--harness", "agy", "--session", "agy-b")
+
+        # read_file via live agy toolCall.args.Path: allowed on camp, denied on camp-b
+        code, read_ok = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-a",
+            "toolCall": {
+                "id": "tc-read-ok",
+                "name": "read_file",
+                "args": {"Path": "/repo/skills/code-review/SKILL.md"},
+            },
+        }))
+        self.assertEqual((code, read_ok["decision"]), (0, "allow"))
+
+        code, read_deny = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-b",
+            "toolCall": {
+                "id": "tc-read-deny",
+                "name": "read_file",
+                "args": {"Path": "/repo/skills/code-review/SKILL.md"},
+            },
+        }))
+        self.assertEqual((code, read_deny["decision"]), (0, "deny"))
+        self.assertIn("skills/code-review/", read_deny["reason"])
+
+        # call_mcp_tool via live agy toolCall.args.{ServerName,ToolName}: denied on camp, allowed on camp-b
+        code, mcp_deny = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-a",
+            "toolCall": {
+                "id": "tc-mcp-deny",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "deepeval", "ToolName": "ping_deepeval"},
+            },
+        }))
+        self.assertEqual((code, mcp_deny["decision"]), (0, "deny"))
+        self.assertIn("deepeval", mcp_deny["reason"])
+
+        code, mcp_ok = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-b",
+            "toolCall": {
+                "id": "tc-mcp-ok",
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "deepeval", "ToolName": "ping_deepeval"},
+            },
+        }))
+        self.assertEqual((code, mcp_ok["decision"]), (0, "allow"))
+
+        # run_command handover yield vs non-yield via live agy toolCall payload
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "agy", "--session", "agy-a",
+              "--pid", str(live.pid))
+        ho = sb.ok("session", "handover", "--instance", "camp", "--harness", "claude", "--session", "claude-next",
+                   "--ref", "approved-agy-live")
+        self.assertEqual(ho["outcome"], "handover-requested")
+
+        code, cmd_deny = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-a",
+            "toolCall": {
+                "id": "tc-cmd-work",
+                "name": "run_command",
+                "args": {"CommandLine": "echo still working"},
+            },
+        }))
+        self.assertEqual((code, cmd_deny["decision"]), (0, "deny"))
+        self.assertIn("session yield", cmd_deny["reason"])
+
+        code, cmd_yield = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-a",
+            "toolCall": {
+                "id": "tc-cmd-yield",
+                "name": "run_command",
+                "args": {"CommandLine": "python3 -B pm.py session yield --harness agy --session agy-a"},
+            },
+        }))
+        self.assertEqual((code, cmd_yield["decision"]), (0, "allow"))
+
 
 if __name__ == "__main__":
     unittest.main()
