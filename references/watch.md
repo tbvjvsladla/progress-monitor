@@ -18,9 +18,12 @@ watch install                                   # 만들 유닛과 작업자 권
 watch install --apply                           # systemd 사용자 타이머를 만든다
 watch listen                                    # Claude Code·agy만. 백그라운드 명령으로 띄운다
 watch doctor
+watch overview                                  # 활성 캠페인 전체의 감시·세션·자원 요약
 ```
 
-- 새 세션이 캠페인을 이어받으면 `watch bind`를 다시 한다.
+- 활성 캠페인이 둘 이상이면 전역 옵션 `--instance <이름>`(또는 `PM_INSTANCE`)을 앞에 붙인다. `watch overview`와 `status --all`은 `ACTIVE`의 모든 캠페인을 한 번에 보여 준다.
+- `watch bind`는 `session bind`와 같은 1:1 원장(`campaigns/_sessions.json`)을 갱신한다. 같은 `(harness, session)`이 다른 활성 캠페인에 이미 묶여 있으면 `session-already-bound`로, 이 캠페인이 다른 세션에 이미 묶여 있으면 `campaign-already-bound`로 거절한다. 다른 세션이나 다른 하네스로 이어받으려면 덮어쓰기 대신 `session handover --harness <하네스> --session <id> --ref <근거>`로 명시 이관한다(`watch.json`과 `monitor.json`도 함께 동기화된다).
+- `open` 시 `--harness`와 `--session`을 함께 주면 열기와 동시에 `session bind`·`watch bind`가 완료된다.
 - 세션 id는 훅이 받는 `session_id`(agy는 `conversationId`)다. 종료 훅이 한 번 불린 뒤에는 `status`의 `monitor`에 보인다. 세션 밖에서 묶을 때는 `--session`에 값을 적는다. 명령에 변수를 그대로 넣으면 권한 확인이 뜬다.
 - `watch bind`를 하지 않고 타이머만 깔면 작업자의 하네스를 알 수 없다. `campaign.json`의 `watch.worker.harness`를 적거나 먼저 묶는다.
 - systemd가 없으면 `watch install`은 crontab 한 줄만 보인다. 그때는 백그라운드 작업자가 뜨지 않는다.
@@ -115,12 +118,22 @@ watch wait --until <기한> --unit <systemd 사용자 유닛> --reason <사유>
 - 그 항목의 시도가 강한 진척을 내면 그 항목의 셈을 지운다. 채팅이나 사람이 산출물을 내면 채팅부터 다시 깨운다.
 - 채팅의 턴은 끊지 않는다. 턴이 돌면서 `stall_minutes` 동안 산출물이 없으면 도구 사용 후 훅으로 방법을 바꾸라고 한 번 알리고, 다시 `stall_minutes`가 지나면 사람에게 알린다. `turn-silent`도 알림만 보낸다.
 
+## 다중 캠페인 관측
+
+`campaigns/ACTIVE`에 여러 캠페인이 동시에 열려 있을 때 각 캠페인의 감시기·타이머·훅은 서로 격리돼 동작한다.
+
+- `watch overview`: `ACTIVE`의 모든 캠페인을 인스턴스별로 구분해 상태, 대상 저장소(`canonical_targets`), `session_binding`, `handover`, 공유 자원 보유·대기(`resources`), 허용 선택 스킬(`selected_skills`), `actionable_count`, `watch`, 미확인 조정 기록(`unacked_coord`)을 한 번에 출력한다.
+- `status --all`: 활성 캠페인 전체의 상세 `status`와 세션·공유 자원·미확인 조정 기록을 한 번에 출력한다.
+- `watch tick --instance <이름>`은 `ACTIVE` 목록에 `<이름>`이 들어 있는지 확인해 비활성·일시정지·닫힌 캠페인은 건너뛴다. 다른 활성 캠페인에는 간섭하지 않는다.
+- `post-tool-hook`과 `stop-hook`은 `campaigns/_sessions.json`으로 현재 세션에 바인딩된 캠페인 1개만 라우팅한다. 인계 요청(`handover-request`)이 걸린 구 세션에는 다음 일 대신 즉시 중단·양보(`session yield`) 지시를 전달한다(Codex는 `queue`, Claude Code·agy는 `watch-outbox.json` 및 훅 응답).
+
 ## 쓰는 주체는 하나
 
 - 채팅과 작업자는 캠페인의 쓰기 권한 하나를 나눠 쓴다. 채팅의 턴이 도는 중이거나, 채팅이 띄운 서브에이전트가 돌거나, `watch claim`이 유지되는 동안에는 작업자를 띄우지 않는다. 채팅의 권한은 턴과 서브에이전트가 모두 끝나거나 세션 프로세스가 없어지면 풀린다. 턴 상태를 읽을 수 없는 agy는 claim 뒤 `stall_minutes` 동안 산출물이 없으면 풀린다.
+- 캠페인의 소유권을 다른 세션·하네스로 넘길 때는 `session handover`를 사용한다. 기존 세션·gate·작업자·대기가 모두 비활성일 때만 즉시 이관(경로 A)하고, 살아 있으면 `session handover request`로 양보를 요청한 뒤 기존 세션의 `session yield`와 작업 정지를 확인하고 `session handover complete`로 `fencing_token`을 올려 이관한다(경로 B). 이관 뒤 구 세션은 `session-fenced`로 차단된다.
 - `watch claim`은 `watch pause`, 사용자 중단, 작업자 실행 중, 지난 점검 번호면 거절한다.
 - 작업자가 도는 동안의 브리핑은 현황만 전하고, 종료 훅은 다음 일을 지시하지 않는다. 사용자가 직접 입력한 지시는 막지 않는다.
-- 작업자는 `PM_WORKER=1`로 뜨며 훅이 그 세션을 묶지 않는다. 작업자는 `phase close --attempt <번호>`로 자기 시도임을 확인한다.
+- 작업자는 `PM_WORKER=1`과 `PM_INSTANCE=<인스턴스>`로 뜨며 훅이 그 세션을 묶지 않는다. `pre-tool-hook`은 `PM_WORKER=1`과 `PM_INSTANCE`로 그 캠페인의 허용 선택 스킬만 적용한다. 작업자는 `phase close --attempt <번호>`로 자기 시도임을 확인한다.
 
 ## 채팅의 서브에이전트
 
@@ -207,10 +220,11 @@ approval revoke <id> --reason <사유>
 | 하려는 일 | 명령 |
 |---|---|
 | 자동 재개만 멈춘다. 브리핑은 현황만 전한다 | `watch pause --reason <사유>`, 다시 켜기 `watch resume --reason <사유>` |
-| 캠페인을 비운다. 작업자 유닛도 멈춘다 | `pause --reason <사유>` |
+| 캠페인을 비운다. 작업자 유닛도 멈추고 `ACTIVE`에서 자기 줄만 지운다 | `pause --reason <사유>` |
+| 캠페인을 닫는다. 작업자를 멈추고 `ACTIVE`에서 자기 줄을 지우며 세션 바인딩을 해제한다 | `close [--reason <사유>]` |
 | 타이머를 지운다 | `watch uninstall --apply` |
 
-`watch pause`와 `watch uninstall`은 이미 도는 작업자를 멈추지 않는다. 캠페인을 닫을 때는 `ACTIVE`를 지우기 **전에** `watch uninstall --apply`를 부른다.
+`watch pause`와 `watch uninstall`은 이미 도는 작업자를 멈추지 않는다. 캠페인을 닫을 때는 `close`를 부르기 **전에** `watch uninstall --apply`로 타이머를 지운다. `pause`와 `close`는 `ACTIVE`에서 해당 캠페인 줄만 제거하므로 다른 병렬 캠페인에는 영향을 주지 않는다.
 
 ## 직접 만든 감시기에서 바꾸기
 

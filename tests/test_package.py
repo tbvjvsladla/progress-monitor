@@ -79,11 +79,15 @@ class Init(unittest.TestCase):
             source = inst.skill / "assets" / rel
             self.assertEqual((inst.root / rel).read_bytes(), source.read_bytes(), rel)
         self.assertEqual({h["state"] for h in first["hooks"]}, {"created"})
+        self.assertEqual({h["pre_tool"] for h in first["hooks"]}, {"created"})
+        self.assertEqual({h["post_tool"] for h in first["hooks"]}, {"created"})
         (inst.root / "campaigns" / "README.md").write_text("mine\n", encoding="utf-8")
         _, second = inst.pm("init", "--apply")
         self.assertEqual(second["created"], [])
         self.assertEqual(sorted(second["kept"]), sorted(first["created"]))
         self.assertEqual({h["state"] for h in second["hooks"]}, {"present"})
+        self.assertEqual({h["pre_tool"] for h in second["hooks"]}, {"present"})
+        self.assertEqual({h["post_tool"] for h in second["hooks"]}, {"present"})
         self.assertEqual((inst.root / "campaigns" / "README.md").read_text(encoding="utf-8"), "mine\n")
 
     def test_existing_hook_file_is_not_modified(self):
@@ -95,9 +99,14 @@ class Init(unittest.TestCase):
         self.assertEqual(settings.read_text(encoding="utf-8"), '{"permissions": {"allow": []}}\n')
         hook = out["hooks"][0]
         self.assertEqual(hook["state"], "exists-not-modified")
+        self.assertEqual(hook["post_tool"], "missing")
+        self.assertEqual(hook["pre_tool"], "missing")
         command = hook["snippet"]["hooks"]["Stop"][0]["hooks"][0]["command"]
         self.assertIn("${CLAUDE_PROJECT_DIR}/.claude/skills/progress-monitor/scripts/pm.py", command)
         self.assertTrue(command.endswith("stop-hook --harness claude"))
+        pre = hook["snippet"]["hooks"]["PreToolUse"][0]
+        self.assertEqual(pre["matcher"], "*")
+        self.assertTrue(pre["hooks"][0]["command"].endswith("pre-tool-hook --harness claude"))
 
     def test_codex_hook_points_at_the_skill(self):
         inst = Installed(self, ".agents/skills")
@@ -105,7 +114,13 @@ class Init(unittest.TestCase):
         data = json.loads((inst.root / ".codex" / "hooks.json").read_text(encoding="utf-8"))
         command = data["hooks"]["Stop"][0]["hooks"][0]["command"]
         self.assertEqual(command, "python3 -B .agents/skills/progress-monitor/scripts/pm.py stop-hook --harness codex")
+        post_cmd = data["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(post_cmd, "python3 -B .agents/skills/progress-monitor/scripts/pm.py post-tool-hook --harness codex")
+        pre = data["hooks"]["PreToolUse"][0]
+        self.assertEqual(pre["matcher"], "*")
+        self.assertEqual(pre["hooks"][0]["command"], "python3 -B .agents/skills/progress-monitor/scripts/pm.py pre-tool-hook --harness codex")
         self.assertEqual([h["harness"] for h in out["hooks"]], ["codex"])
+        self.assertEqual(out["hooks"][0]["pre_tool"], "created")
 
     def test_agy_hook_points_at_the_skill(self):
         inst = Installed(self, ".agents/skills")
@@ -113,7 +128,12 @@ class Init(unittest.TestCase):
         data = json.loads((inst.root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
         command = data["progress-monitor"]["Stop"][0]["command"]
         self.assertEqual(command, "python3 -B skills/progress-monitor/scripts/pm.py stop-hook --harness agy")
+        pre = data["progress-monitor"]["PreToolUse"][0]
+        self.assertEqual(pre["matcher"], "*")
+        self.assertEqual(pre["hooks"][0]["command"], "python3 -B skills/progress-monitor/scripts/pm.py pre-tool-hook --harness agy")
         self.assertEqual([h["harness"] for h in out["hooks"]], ["agy"])
+        self.assertEqual(out["hooks"][0]["pre_tool"], "created")
+        self.assertNotIn("post_tool", out["hooks"][0])
 
     def test_all_harness_lays_three_hooks_while_both_stays_two(self):
         inst_both = Installed(self)
@@ -125,11 +145,35 @@ class Init(unittest.TestCase):
         _, out_all = inst_all.pm("init", "--apply", "--harness", "all")
         self.assertEqual([h["harness"] for h in out_all["hooks"]], ["claude", "codex", "agy"])
         self.assertEqual({h["state"] for h in out_all["hooks"]}, {"created"})
+        self.assertEqual({h["pre_tool"] for h in out_all["hooks"]}, {"created"})
         agy_data = json.loads((inst_all.root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(
             agy_data["progress-monitor"]["Stop"][0]["command"],
             "python3 -B ../.claude/skills/progress-monitor/scripts/pm.py stop-hook --harness agy",
         )
+        agy_pre = agy_data["progress-monitor"]["PreToolUse"][0]
+        self.assertEqual(agy_pre["matcher"], "*")
+        self.assertEqual(
+            agy_pre["hooks"][0]["command"],
+            "python3 -B ../.claude/skills/progress-monitor/scripts/pm.py pre-tool-hook --harness agy",
+        )
+
+    def test_existing_stop_only_hook_reports_missing_pre_tool(self):
+        inst = Installed(self, ".agents/skills")
+        hooks_file = inst.root / ".agents" / "hooks.json"
+        hooks_file.parent.mkdir(parents=True, exist_ok=True)
+        stop_only = {
+            "progress-monitor": {
+                "Stop": [{"type": "command", "command": "python3 -B skills/progress-monitor/scripts/pm.py stop-hook --harness agy", "timeout": 30}]
+            }
+        }
+        original = json.dumps(stop_only, indent=2) + "\n"
+        hooks_file.write_text(original, encoding="utf-8")
+        _, out = inst.pm("init", "--apply", "--harness", "agy")
+        self.assertEqual(hooks_file.read_text(encoding="utf-8"), original)
+        hook = out["hooks"][0]
+        self.assertEqual((hook["state"], hook["pre_tool"]), ("present", "missing"))
+        self.assertEqual(hook["snippet"]["progress-monitor"]["PreToolUse"][0]["matcher"], "*")
 
     def test_laid_template_passes_lint(self):
         inst = Installed(self)
@@ -223,8 +267,11 @@ class DocumentedCommands(unittest.TestCase):
                     self.check(parser, words, where, seen)
                 elif words[0].startswith("--"):
                     self.assertIn(words[0], all_flags(parser), where)
-        for name in ("open", "watch bind", "watch install", "watch doctor", "watch claim", "watch wait",
-                     "watch uninstall", "hitl open", "policy set", "approval add", "briefing set"):
+        for name in ("open", "close", "watch bind", "watch install", "watch doctor", "watch claim", "watch wait",
+                     "watch uninstall", "watch overview", "hitl open", "policy set", "approval add", "briefing set",
+                     "session bind", "session unbind", "session list", "session bind-delegate", "session yield",
+                     "session handover", "resource lease", "resource heartbeat", "resource release", "resource yield",
+                     "resource list", "resource status", "coord add", "coord ack", "coord list", "pre-tool-hook"):
             self.assertIn(name, seen)
 
 

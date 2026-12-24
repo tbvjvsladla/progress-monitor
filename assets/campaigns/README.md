@@ -18,9 +18,14 @@
 campaigns/
 ├─ README.md           이 문서 (추적)
 ├─ _template/          뼈대 (추적)
-├─ ACTIVE              활성 인스턴스의 이름 한 줄 (비추적). 닫거나 일시정지하면 지운다
+├─ ACTIVE              활성 인스턴스 이름 목록, 한 줄에 하나 (비추적). 모두 닫히거나 일시정지되면 지운다
+├─ .lock               루트 잠금(ACTIVE, _sessions.json, _resources/, _coord/ 보호. 인스턴스 .lock보다 먼저 잡는다)
+├─ _sessions.json      1세션 1캠페인 원장(bindings, delegates, fenced) (비추적)
+├─ _resources/         공유 자원 임대 원장(<자원>.lease.json) (비추적)
+├─ _coord/             캠페인 간 조정 결정 원장(decisions.jsonl, 추가만) (비추적)
 └─ <camp-id>/          인스턴스 (비추적)
    ├─ campaign.json    선언
+   ├─ activation.json  선택 스킬 정본 매니페스트(선택 스킬을 쓰는 프로젝트에서 기록)
    ├─ cells/<cell>/
    │   ├─ cell.md      이 cell의 현재 상태 요약
    │   └─ phases/{prepare,change}.status.json
@@ -44,16 +49,18 @@ campaigns/
 
 | 파일 | 담는 것 | 누가 쓰는가 |
 |---|---|---|
+| `ACTIVE`, `_sessions.json`, `_resources/*.lease.json`, `_coord/decisions.jsonl` | 다중 활성 인스턴스 목록, 1:1 세션 바인딩·위임·펜싱 원장, 공유 자원 임대·대기 큐, 캠페인 간 조정 결정 | 실행기가 `campaigns/.lock` 아래 원자적으로 쓴다 |
 | `campaign.json` | 목표, 연결된 plan·checklist, 대상, 검사, 묶음, 상한, cell 목록 | plan에 따라 손으로 쓴다. 수행 중의 cell 추가·취소·묶음 재편과 cell의 상태는 실행기가 쓴다. 검토 표시·상한·검사 기준은 사용자 승인 없이 바꾸지 않는다 |
+| `activation.json` | 이 캠페인에 허용된 선택 스킬 목록과 정본 `SKILL.md` 매니페스트(`mode: "manifest"`) | 선택 스킬 활성화 도구가 쓰고 `pre-tool-hook`과 `status`가 읽는다 |
 | `cell.md` | 목표, 확인된 사실, 적용한 변경, 검증, 막다른 길, 남은 계획 | 그 단계의 수행자가 단계를 끝낼 때 현재 상태로 고쳐 쓴다 |
 | `phases/*.status.json` | 단계의 상태와 증명 | 실행기가 쓴다. `proof.check`와 `proof.expect`만 미리 손으로 적는다 |
 | `gates/`, `plans/`, `receipts/`, `receipts-index.jsonl`, `logs/` | gate의 결과, verify 실행 계획, 검사·항목 영수증과 커버리지 sidecar, 결정론 색인, 원시 출력 | 실행기가 쓴다 |
-| `journey.jsonl` | 사건: 단계 전이, 검사, gate, 구조 변경, 검토, 사람에게 넘김, 정체 | 실행기가 줄을 추가한다. 기존 줄을 고치지 않는다 |
+| `journey.jsonl` | 사건: 단계 전이, 검사, gate, 구조 변경, 검토, 사람에게 넘김, 정체, 세션 인계, 자원 회수 | 실행기가 줄을 추가한다. 기존 줄을 고치지 않는다 |
 | `evidence_pointers.json` | 원시 근거와 문서의 경로 | 메인 에이전트가 추가한다 |
 | `briefing.md` | 최신 브리핑 | 브리핑 작성자(새 맥락의 서브에이전트) |
 | `watch*` | 감시기의 상태, 원장, 전달할 메시지, 훅 흔적 | 실행기가 쓴다 |
 
-아래에서 `pm`은 실행기 `python3 -B <스킬 폴더>/scripts/pm.py`, `lint`는 `python3 -B <스킬 폴더>/scripts/check_campaign.py`다. 실행기는 안내 출력에 이 프로젝트의 실제 경로를 적는다. `ACTIVE`에는 활성 인스턴스의 이름 하나만 적는다. 없으면 활성 캠페인이 없는 것이다.
+아래에서 `pm`은 실행기 `python3 -B <스킬 폴더>/scripts/pm.py`, `lint`는 `python3 -B <스킬 폴더>/scripts/check_campaign.py`다. 실행기는 안내 출력에 이 프로젝트의 실제 경로를 적는다. `ACTIVE`에는 활성 인스턴스 이름을 한 줄에 하나씩 적는다(빈 줄 무시, 중복 제거). `ACTIVE`가 정확히 1줄이면 `--instance`를 생략할 수 있고, 2줄 이상이면 `--instance <camp-id>`(또는 `PM_INSTANCE`)로 대상을 지정한다. 파일이 없으면 활성 캠페인이 없는 것이다.
 
 실행기와 lint는 신뢰 경계가 아니다. 파일의 소유자가 손으로 고쳐 상태를 꾸미는 것을 막지 못한다.
 
@@ -61,27 +68,26 @@ campaigns/
 
 대화 기록을 찾지 않는다. 다음 순서로 읽는다.
 
-1. `pm status`의 출력: cell·단계·gate의 상태, 스스로 할 수 있는 일, 사람을 기다리는 결정.
+1. `pm status`(활성 캠페인이 둘 이상이면 `pm --instance <camp-id> status`, 전체 요약은 `pm status --all` 또는 `pm watch overview`)의 출력: cell·단계·gate의 상태, 세션 바인딩·인계, 공유 자원, 스스로 할 수 있는 일, 사람을 기다리는 결정.
 2. 다음에 할 cell의 `cell.md`. "남은 계획"이 다음 행동이고 "막다른 길"은 다시 시도하지 않는다.
-3. 더 필요할 때만 `journey.jsonl`의 마지막 몇 줄과 근거 포인터가 가리키는 원문.
+3. 더 필요할 때만 `journey.jsonl`의 마지막 몇 줄, `campaigns/_coord/decisions.jsonl`, 근거 포인터가 가리키는 원문.
 
 `cell.md`만 읽고 그 cell을 이어갈 수 없다면 `cell.md`가 모자란 것이다. 고쳐 쓴다.
 
 실행 중인 단계에 선행 조건이 생기면 `status`의 `blocked_by`에서 확인한다. 조건이 충족되면 같은 단계와 시도를 이어간다.
 
-`status`가 활성 캠페인이 없다고 답하면서 일시정지한 캠페인의 이름을 보이면, 그 캠페인은 닫힌 것이 아니라 자리를 비운 것이다. 재개는 사용자가 정한다(아래 「일시정지와 재개」).
+`status`가 활성 캠페인이 없다고 답하면서 일시정지한 캠페인의 이름을 보이면, 그 캠페인은 닫힌 것이 아니라 자리를 비운 것이다. 재개는 사용자가 정한다(아래 「다중 캠페인, 일시정지, 재개, 인계, 종료」).
 
 ## 캠페인을 여는 법
 
 1. `_template`을 `campaigns/<camp-id>/`로 복사한다.
-2. `campaign.json`의 자리표시(`<<FILL>>`)를 plan대로 채운다: 대상, 검사, 묶음, 마지막 전체 검증의 검사, 상한, cell.
+2. `campaign.json`의 자리표시(`<<FILL>>`)를 plan대로 채운다: 대상(`target.root`, 필요 시 `target.projects` 또는 `owns`), 검사, 묶음, 마지막 전체 검증의 검사, 상한, cell.
 3. `cells/_cell`을 cell마다 `cells/<cell>/`로 복사하고 `cells/_cell`을 지운다.
 4. 각 cell의 `cell.md`와 단계 파일을 채운다. 단계 파일에는 `cell`, `proof.check`, `proof.expect`를 미리 적는다.
-5. `ACTIVE`에 인스턴스 이름을 적는다.
-6. 사용자에게 브리핑 설정 두 가지를 묻는다: 단계가 전환될 때 브리핑을 받을지(기본 받음), 몇 분마다 받을지(기본 없음).
-7. `pm open [--briefing-on-phase true|false] [--briefing-every-minutes <분>]`를 부른다. 답이 없었으면 인자 없이 부른다.
-8. `lint campaigns/<camp-id>`가 통과하는지 확인한다.
-9. 감시를 켠다(`SKILL.md`의 「감시 켜기」).
+5. 사용자에게 브리핑 설정 두 가지를 묻는다: 단계가 전환될 때 브리핑을 받을지(기본 받음), 몇 분마다 받을지(기본 없음).
+6. `pm --instance <camp-id> open [--briefing-on-phase true|false] [--briefing-every-minutes <분>] [--harness claude|codex|agy --session <id>]`를 부른다. `open`은 대상 저장소 배타성을 검사하고 `ACTIVE`에 `<camp-id>` 줄을 원자적으로 추가하며, `--harness`를 주면 `_sessions.json`에 1:1 바인딩한다.
+7. `lint campaigns/<camp-id>`와 `lint --cross`가 모두 통과하는지 확인한다.
+8. 감시를 켠다(`SKILL.md`의 「감시 켜기」).
 
 ## 채우는 규칙
 
@@ -106,7 +112,8 @@ campaigns/
 | `goal` | 캠페인의 목표 한 문장 |
 | `plan_ref`, `checklist_ref` | 1계층 plan과 checklist의 저장소 상대 경로 |
 | `declared` | 선언한 시각 (시간대를 포함한 ISO 8601) |
-| `target.root` | 검사가 읽는 대상 Git 저장소. 절대 경로이거나 `campaigns/` 폴더의 부모를 기준으로 한 상대 경로다 |
+| `target.root` | 검사가 읽는 대상 Git 저장소. 절대 경로이거나 `campaigns/` 폴더의 부모를 기준으로 한 상대 경로다. 대상 배타성 키는 `git rev-parse --show-toplevel`(비-Git이면 `realpath`)로 정규화한다 |
+| `target.projects`, `owns` | 선택. `target.root`가 저장소 루트(`.`)일 때 실제 대상 하위 저장소·비추적 외부 경로 목록을 적으면 각 경로를 배타성 키로 검사한다. 미명시 시 `.` 전체를 소유하므로 `.` 대상 캠페인은 동시에 1개만 허용한다 |
 | `target.env_probe` | 실행 환경을 가르는 명령의 목록(예: 컴파일러 버전). 출력이 영수증의 키에 들어간다 |
 | `phases` | cell이 밟는 단계. 기본은 `prepare`, `change`다. 검증은 단계가 아니다 |
 | `review.round_cap` | 새 맥락 검토의 회차 상한. 기본 3. 3보다 크게 적으려면 plan에 사용자 승인을 남긴다 |
@@ -209,8 +216,13 @@ campaigns/
 | `event` | 필드 |
 |---|---|
 | `campaign-open` ★ | `cells`(`[{"cell", "group"}]`), `groups`, `briefing`, `briefing_source`(`user` 또는 `default`) |
+| `campaign-close` | `reason`(선택) |
 | `campaign-pause` | `reason` |
 | `campaign-resume` | `reason`, `paused_seconds`(마지막 일시정지부터의 초) |
+| `session-handover-request` | `from_harness`, `from_session`, `to_harness`, `to_session`, `ref` |
+| `session-yield` | `harness`, `session` |
+| `session-handover` | `from_harness`, `from_session`, `to_harness`, `to_session`, `fencing_token`, `ref`, `path`(`dead` 또는 `live`) |
+| `resource-reclaimed` | `resource`, `from_campaign`, `from_cell`, `to_campaign`, `to_cell` |
 | `phase-start`, `phase-retry` | `cell`, `phase`, `attempt` |
 | `phase-close` | `cell`, `phase`, `ok`, `log` |
 | `check` | `check`, `outcome`, `scope`, `receipt`, `reason` |
@@ -248,6 +260,10 @@ campaigns/
 
 - `evidence_pointers.json`의 `pointers[]` 항목은 `kind`, `path`, `cell`, `note`만 가진다. `path`는 저장소 루트 기준 상대 경로이거나 절대 경로다.
 - `monitor.json`은 종료 훅의 카운터다: 묶인 세션, 직전 상태의 지문, 변화 없는 시도와 막은 횟수, 항목별 정체 횟수.
+- `campaigns/_sessions.json`(`schema_version: 1`)은 1세션 1캠페인 원장이다. `bindings.<camp-id>`에 `campaign`, `harness`(`claude|codex|agy`), `session`, `pid`, `pid_ns`, `pid_start`, `fencing_token`(양의 정수), `bound_utc`, `updated_utc`, `handover`를 두고, `delegates["<harness>:<session>"]`에 1:1 서브에이전트 위임을, `fenced[]`에 이관 후 차단된 구 세션 기록을 둔다.
+- `campaigns/_resources/<자원>.lease.json`(`schema_version: 1`)은 공유 자원 임대 원장이다. `resource`, `holder`(`campaign`, `cell`, `harness`, `session`, `pid`, `pid_ns`, `pid_start`, `unit`, `remote_ref`), `acquired_utc`, `heartbeat_utc`, `expires_utc`, `queue[]`(`campaign`, `cell`, `priority`, `requested_utc`)를 둔다.
+- `campaigns/_coord/decisions.jsonl`은 캠페인 간 조정 결정의 추가 전용 JSONL 원장이다. 결정 줄(`id`, `utc`, `by`, `campaigns`, `kind`, `text`, `refs`, 선택 `from`·`resource`)과 확인 줄(`type: "ack"`, `id`, `utc`, `by`, `campaign`)을 기록한다.
+- `<camp-id>/activation.json`은 선택 스킬 정본 매니페스트다(`mode: "manifest"`, `state`, `requested`, `manifest`). `pre-tool-hook`은 v1.5.0의 `state: "open"` 형식도 하위 호환으로 읽는다.
 
 ## 사람의 확인 없이 이어 가기
 
@@ -256,23 +272,23 @@ campaigns/
 - 단계나 검토 회차마다 사람의 확인을 기다리지 않는다. `decisions.cell_changes`가 `ask`이면 cell의 추가·취소는 사용자가 정한다.
 - 한 cell이 멈추면 그 cell과 같은 검증 묶음만 멈춘다. 다른 묶음의 cell을 계속한다.
 - 멈춘 cell과 사람을 기다리는 결정은 `journey.jsonl`에 사유와 함께 남고, 브리핑의 맨 위에 모아서 올린다.
-- 사용자 승인이 필요한 것은 프로젝트 규칙이 정한 것(최소한 목표·수용 기준·권한의 변경, 외부 발행, 파괴적 변경. `references/contract.md`), 검사 기준과 상한·검토 표시의 변경, 아래의 검토 상한이다.
+- 사용자 승인이 필요한 것은 프로젝트 규칙이 정한 것(최소한 목표·수용 기준·권한의 변경, 외부 발행, 파괴적 변경. `references/contract.md`), 검사 기준과 상한·검토 표시의 변경, 교차 세션·하네스 인계(`session handover --ref`), 살아 있는 공유 자원 임대의 강제 회수(`resource release --force-ref`), 아래의 검토 상한이다.
 
-## 일시정지와 재개
+## 다중 캠페인, 일시정지, 재개, 인계, 종료
 
-활성 캠페인은 하나다. 다른 캠페인을 먼저 해야 하면, 지금 캠페인을 닫지 않고 자리를 비운다. 일시정지와 재개는 사용자가 정하고, 실행기는 그 사유를 사건으로 남긴다.
+서로 다른 대상 저장소를 다루는 캠페인은 `ACTIVE`에 여러 줄로 동시에 열 수 있다. 같은 대상 저장소를 가리키는 캠페인은 `target-already-active`로 거절한다.
 
-- `pm pause --reason <사유>`는 활성 캠페인에 쓴다.
+- `pm --instance <camp-id> pause --reason <사유>`는 활성 캠페인 하나만 자리를 비운다.
   - 묶음의 gate나 마지막 전체 검증이 다른 프로세스에서 실행 중이면 거절한다. 끝난 뒤에 한다.
-  - `campaign-pause` 사건을 남기고 `ACTIVE`를 지운다. 출력에 재개 명령이 있다.
+  - 감시 작업자를 멈추고 `campaign-pause` 사건을 남기며 `ACTIVE`에서 자기 줄만 지우고 세션 바인딩을 해제한다. 다른 병렬 캠페인은 그대로 둔다.
   - cell·단계·gate·검토·hitl은 그대로 둔다. 실행 중이던 단계도 `running`으로 남는다.
-  - 도중에 멈췄으면 같은 명령을 다시 부른다. 사건이 이미 남았으면 다시 쓰지 않고 `ACTIVE`만 지운다.
-- 일시정지한 캠페인은 다른 캠페인을 막지 않는다. `ACTIVE`에 다른 캠페인을 적고 `pm open`으로 연다.
-- `pm resume <camp-id> --reason <사유>`는 `ACTIVE`가 비었을 때 받는다. `ACTIVE`가 이미 그 캠페인을 가리키고 사건 기록이 일시정지 상태면(앞선 일시정지나 재개가 도중에 멈춘 경우) 그대로 받아 마친다. 다른 캠페인을 가리키거나 그 캠페인이 일시정지 상태가 아니면 거절한다.
-  - `ACTIVE`를 쓰고, `campaign-resume` 사건을 남기고, 종료 훅의 세션 묶음과 카운터를 비운다. 그다음은 「다시 시작할 때 읽는 순서」대로 이어 간다.
-  - 거절하면 아무것도 남기지 않는다. 이 명령이 쓴 `ACTIVE`도 지운다.
-  - 일시정지 상태를 확인한 뒤 사건 쓰기만 실패하면 `ACTIVE`는 남고 사건만 빠진다. 사건이 남을 때까지 실행기는 그 캠페인을 일시정지 중으로 보므로(단계 시간 예산에서 그 뒤 시간을 뺀다) 같은 `resume`을 곧바로 다시 부른다.
-- 일시정지한 구간은 단계의 시간 예산에 세지 않는다.
+- `pm resume <camp-id> --reason <사유>`는 대상 저장소 배타성을 확인한 뒤 일시정지한 캠페인을 `ACTIVE`에 다시 추가한다.
+  - `campaign-resume` 사건을 남기고 종료 훅의 카운터를 비운다. 재개한 세션에서 `session bind` 또는 `watch bind`로 세션을 다시 묶는다.
+  - 일시정지한 구간은 단계의 시간 예산에 세지 않는다.
+- `pm --instance <camp-id> close [--reason <사유>]`는 캠페인을 닫는다.
+  - 마지막 전체 검증이 통과하지 않았으면 `--reason`이 필요하다. 실행 중인 gate가 있으면 거절한다.
+  - 감시 작업자를 멈추고 `campaign-close` 사건을 남기며 `ACTIVE`에서 자기 줄만 지우고 세션 바인딩과 위임을 해제한다.
+- **교차 세션·하네스 인계**: `pm --instance <camp-id> session handover --harness <새 하네스> --session <새 id> --ref <승인근거>`로만 소유권을 넘긴다. 기존 세션·gate·작업자·대기가 모두 비활성이면 즉시 `fencing_token += 1`로 이관(경로 A)하고, 살아 있으면 `session handover request`로 양보를 요청한 뒤 기존 세션이 `session yield`로 양보를 확정하고 작업이 멈춘 뒤 `session handover complete`로 이관한다(경로 B). 이관 뒤 구 세션은 `session-fenced`로 차단된다.
 
 ## 새 맥락 검토
 
@@ -353,6 +369,7 @@ campaigns/
 ```bash
 lint                         # 틀을 검사한다
 lint campaigns/<camp-id>     # 인스턴스를 검사한다
+lint --cross                 # 다중 캠페인 교차 정합(ACTIVE, 배타성, 세션, 자원, 조정)을 검사한다
 lint --list-control          # 규칙별 자체검사 결과를 본다
 ```
 
@@ -381,6 +398,17 @@ lint --list-control          # 규칙별 자체검사 결과를 본다
 | `cell-type-invalid` | `cell.type`이 허용값(`build`·`verify`·`diagnose`·`measure`) 밖이거나, `type_enforced: true`인데 `type`이 빠졌다 | 인스턴스 |
 | `cell-type-contradiction` | `cell.type`이 `run` 선언이나 소속 묶음의 `checks`와 모순된다(`verify`에 `run`과 `checks` 둘 다 없음, `measure`에 `run.kind != "measure"` 또는 `run.plan` 있음, `diagnose`에 `run.plan` 있음) | 인스턴스 |
 
+**교차 검사(`lint --cross [--campaigns <폴더>]`).** `ACTIVE` 전체의 대상 배타성, `_sessions.json` 1:1 무결성, `_resources/` 임대 무결성, `_coord/decisions.jsonl` 형식을 읽기 전용으로 검사하고 `summary`에 `CROSS_LINT OK` 또는 `CROSS_LINT FAIL`을 출력한다.
+
+| 교차 규칙 | 실패하는 경우 |
+|---|---|
+| `active-invalid`, `active-duplicate`, `active-missing`, `active-unreadable` | `ACTIVE` 줄이 올바른 이름이 아니거나 중복됐거나 `campaign.json`이 없거나 읽을 수 없다 |
+| `target-overlap` | 두 개 이상의 활성 캠페인이 같은 정규화 대상 저장소 키를 소유한다 |
+| `session-invalid`, `session-orphan`, `session-duplicate` | `_sessions.json` 형식이 어긋나거나 없는 캠페인을 가리키거나 같은 `(harness, session)`이 둘 이상의 활성 캠페인에 묶였다 |
+| `delegate-invalid` | 위임 항목에 와일드카드·잘못된 키·미바인딩 캠페인·다른 활성 캠페인 충돌이 있다 |
+| `resource-invalid` | `_resources/<자원>.lease.json` 형식·보유자·만료 시각·대기 큐가 규약을 어긴다 |
+| `coord-invalid` | `_coord/decisions.jsonl` 줄이 JSON 객체가 아니거나 `id`·시간대 포함 `utc`가 빠졌다 |
+
 **검사가 보지 않는 것.** 다음은 규약이며 이 검사가 강제하지 않는다.
 
 - `journey.jsonl`의 기존 줄을 고쳤는지.
@@ -392,9 +420,9 @@ lint --list-control          # 규칙별 자체검사 결과를 본다
 
 - 모든 묶음이 통과하거나 멈추거나 취소되면 마지막 전체 검증을 돌리고, 그 결과를 1계층 checklist에 통합 검증으로 적는다. 멈춘 cell과 gate에서 확인되지 않은 검사는 그 상태 그대로 적는다.
 - 일시정지한 캠페인은 먼저 재개(`pm resume <camp-id> --reason <사유>`)한 뒤 마지막 전체 검증을 돌리고 끝낸다.
-- 감시를 켠 캠페인은 `ACTIVE`를 지우기 전에 `pm watch uninstall --apply`로 타이머를 지운다.
-- 끝난 인스턴스는 로컬에 남긴다. `ACTIVE`만 지우거나 다음 인스턴스로 바꾼다.
-- 인스턴스와 `ACTIVE`는 Git이 추적하지 않게 두기를 권한다(`pm init`이 `.gitignore` 예시를 보여 준다). 추적하는 것은 이 문서와 `_template`뿐이다.
+- 감시를 켠 캠페인은 닫기 전에 `pm --instance <camp-id> watch uninstall --apply`로 타이머를 지운다.
+- `pm --instance <camp-id> close`로 닫아 `campaign-close`를 남기고 `ACTIVE`에서 자기 줄만 지우며 세션 바인딩을 해제한다(다른 병렬 캠페인의 줄을 보존한다).
+- 끝난 인스턴스는 로컬에 남긴다. 인스턴스와 `ACTIVE`, `_sessions.json`, `_resources/`, `_coord/`는 Git이 추적하지 않게 두기를 권한다(`pm init`이 `.gitignore` 예시를 보여 준다). 추적하는 것은 이 문서와 `_template`뿐이다.
 
 ## 출처
 

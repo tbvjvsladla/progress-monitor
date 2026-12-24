@@ -22,6 +22,7 @@ progress-monitor는 프로젝트의 규칙을 대신하지 않는다. 승인·�
 - 상한에 닿은 대상을 새 cell이나 새 인스턴스로 다시 여는 것.
 - `decisions.cell_changes`가 `ask`인 캠페인의 cell 추가·취소.
 - 백그라운드 작업자의 권한(`policy set --worker-permission`).
+- 교차 세션·하네스 소유권 인계(`session handover --ref`) 및 살아 있는 공유 자원 임대의 강제 회수(`resource release --force-ref`).
 
 승인은 그 대상과 범위에만 유효하다. 넘긴 결정은 시한 없이 기다리고, 시간이 지났다는 이유로 스스로 정하지 않는다. 기다리는 동안 다른 묶음의 일을 한다.
 
@@ -43,3 +44,10 @@ progress-monitor는 프로젝트의 규칙을 대신하지 않는다. 승인·�
 - 실행하지 않은 검사, 확인하지 않은 승인을 만들지 않는다. 재사용과 덮임은 근거가 된 영수증을 가리킨다.
 - 원시 로그와 문서는 원래 자리에 두고 `evidence_pointers.json`에 경로만 적는다.
 - 중단할 때는 실제로 한 일, 남은 일, 재개 지점을 `cell.md`와 `journey.jsonl`에 남긴다.
+
+## 다중 병렬 캠페인과 격리
+
+- **대상 저장소 배타성**: 서로 다른 대상 저장소의 캠페인은 `campaigns/ACTIVE`에 여러 줄로 병렬 수행할 수 있다. 같은 대상 저장소를 가리키는 캠페인은 동시에 열지 못한다(`target-already-active`).
+- **1세션 1캠페인과 명시적 인계**: `campaigns/_sessions.json`이 세션과 활성 캠페인의 1:1 소유권을 유지한다. 자동·묵시 인계는 금지하며, 교차 세션·하네스 이관은 사용자 승인 근거(`--ref`)를 동반한 `session handover`로 수행한다. 이관 뒤 구 세션은 `fencing_token` 불일치(`session-fenced`)로 차단된다.
+- **공유 자원 임대와 조정**: 여러 캠페인이 공유하는 워커 에이전트·공용 도구는 `campaigns/_resources/<자원>.lease.json` 임대로 배타 사용하고, 충돌·양보·선점·인계 결정은 `campaigns/_coord/decisions.jsonl`에 남긴다. TTL이 만료돼도 보유자의 프로세스·유닛·원격 작업이 살아 있으면 자동 회수하지 않는다.
+- **선택 스킬·MCP 격리**: 선택 스킬을 쓰는 프로젝트는 선택 스킬의 전역 심볼릭 링크를 두지 않고 캠페인별 `activation.json`(정본 매니페스트)으로 허용 범위를 선언하며, `PreToolUse` 훅이 세션별로 비허용 선택 스킬과 그 MCP 서버 호출을 런타임에서 거부한다.

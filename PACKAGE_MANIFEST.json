@@ -1,14 +1,14 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
     "__pycache__",
     ".cache"
   ],
-  "file_count": 42,
+  "file_count": 43,
   "files": [
     {
       "path": ".gitattributes",
@@ -27,22 +27,22 @@
     },
     {
       "path": "README.md",
-      "bytes": 20206,
+      "bytes": 23008,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 17098,
+      "bytes": 22673,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 36422,
+      "bytes": 42156,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/_template/campaign.json",
-      "bytes": 3065,
+      "bytes": 3373,
       "mode": "0644"
     },
     {
@@ -142,7 +142,7 @@
     },
     {
       "path": "references/contract.md",
-      "bytes": 4005,
+      "bytes": 5565,
       "mode": "0644"
     },
     {
@@ -157,12 +157,12 @@
     },
     {
       "path": "references/hooks.md",
-      "bytes": 7746,
+      "bytes": 13745,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 11648,
+      "bytes": 13594,
       "mode": "0644"
     },
     {
@@ -172,12 +172,12 @@
     },
     {
       "path": "references/watch.md",
-      "bytes": 21276,
+      "bytes": 24366,
       "mode": "0644"
     },
     {
       "path": "scripts/check_campaign.py",
-      "bytes": 51469,
+      "bytes": 61802,
       "mode": "0755"
     },
     {
@@ -187,12 +187,17 @@
     },
     {
       "path": "scripts/pm.py",
-      "bytes": 195484,
+      "bytes": 204236,
       "mode": "0755"
     },
     {
+      "path": "scripts/pm_multi.py",
+      "bytes": 72151,
+      "mode": "0644"
+    },
+    {
       "path": "scripts/pm_watch.py",
-      "bytes": 101946,
+      "bytes": 103156,
       "mode": "0644"
     },
     {
@@ -207,17 +212,17 @@
     },
     {
       "path": "tests/test_package.py",
-      "bytes": 13186,
+      "bytes": 16348,
       "mode": "0644"
     },
     {
       "path": "tests/test_pm.py",
-      "bytes": 104725,
+      "bytes": 133427,
       "mode": "0644"
     },
     {
       "path": "tests/test_watch.py",
-      "bytes": 92888,
+      "bytes": 99346,
       "mode": "0644"
     }
   ]

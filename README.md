@@ -2,7 +2,7 @@
 
 > **여러 세션에 걸쳐 오래 도는 개선 작업(Long Time E2E)을, 꼭 필요한 검증만 한 번씩 돌리며 멈추지 않고 이어 가게 하는 캠페인 운영 스킬입니다.**
 >
-> 배포 버전 **1.5.0** · 브랜치 `logic-py` · Python 3.9+ 표준 라이브러리 · Git · Claude Code, Codex, Antigravity CLI 프로젝트 스킬용 전체 폴더 패키지
+> 배포 버전 **1.6.0** · 브랜치 `logic-py` · Python 3.9+ 표준 라이브러리 · Git · Claude Code, Codex, Antigravity CLI 프로젝트 스킬용 전체 폴더 패키지
 
 ## 해결하려는 문제: 하루를 넘기는 작업은 대화 기억으로 이어 갈 수 없습니다
 
@@ -34,19 +34,23 @@ wiki-desk를 설치하면 프로젝트에 `__llm-wiki/`가 생기고, wiki-desk 
 |---|---|---|
 | `.claude/skills/progress-monitor/` (또는 `.agents/skills/`) | 운영 규칙(`SKILL.md`, `references/`), 실행기 `scripts/pm.py`, 형식 검사 `scripts/check_campaign.py` | 추적 |
 | `campaigns/README.md`, `campaigns/_template/` | 파일 구조와 형식의 정본, 인스턴스 뼈대 | 추적 |
-| `campaigns/<camp-id>/`, `campaigns/ACTIVE` | 실제로 도는 캠페인과 활성 표시(일시정지하면 `ACTIVE`를 지웁니다) | 로컬(권장) |
-| `.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json` | 종료 훅, 도구 사용 후 훅 | 로컬 |
+| `campaigns/<camp-id>/`, `campaigns/ACTIVE`, `_sessions.json`, `_resources/`, `_coord/` | 실제로 도는 캠페인들, 다중 줄 활성 표시, 1:1 세션 원장, 공유 자원 임대, 캠페인 간 조정 기록 | 로컬(권장) |
+| `.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json` | 종료 훅(`Stop`), 도구 사용 후 훅(`PostToolUse`), 도구 사용 전 훅(`PreToolUse`) | 로컬 |
 
 ## 이 패키지가 옮겨 주는 세 가지 자산
 
 장기 E2E 작업을 여러 번 겪으며 시행착오로 다듬은 운영 방식입니다. 설치하면 이 셋이 함께 들어옵니다.
 
-### 1) 에이전트 병렬 처리
+### 1) 에이전트 병렬 처리와 다중 캠페인 격리
 
 - 검증 묶음(group)이 다른 cell은 서로 기다리지 않습니다. 메인은 `status`가 내놓는 "스스로 할 수 있는 일"을 여러 수행자에게 동시에 맡길 수 있습니다.
-- 실행기는 상태를 쓰는 짧은 순간에만 인스턴스를 잠급니다(`.lock`). 검사가 도는 동안에는 잠그지 않으므로, 여러 수행자가 동시에 단계를 닫아도 기록이 섞이지 않습니다. 같은 gate를 두 곳에서 동시에 돌리면 두 번째를 거절합니다.
+- 실행기는 상태를 쓰는 짧은 순간에만 잠금을 잡습니다(루트 `campaigns/.lock`과 인스턴스 `.lock`). 검사가 도는 동안에는 잠그지 않으므로 여러 수행자가 동시에 단계를 닫아도 기록이 섞이지 않습니다. 같은 gate를 두 곳에서 동시에 돌리면 두 번째를 거절합니다.
 - 한 cell이 멈추면 **그 cell의 묶음만** 멈추고 다른 묶음은 계속합니다. 사람의 결정을 기다리는 동안에도 다른 일을 합니다.
 - 방향이 둘 이상이면 후보마다 별도 작업 트리에서 실제로 실행해 비교합니다(`explore`).
+- **다중 병렬 캠페인**: `campaigns/ACTIVE`는 한 줄에 하나의 활성 인스턴스를 담습니다. 서로 다른 대상 저장소(`target.root`, 또는 `target.projects`·`owns`로 구분된 비추적 프로젝트)의 캠페인을 여러 하네스 세션에서 동시에 수행할 수 있으며, 같은 대상 저장소 중복 실행은 `target-already-active`로 거절합니다.
+- **1세션 1캠페인과 명시적 인계**: `campaigns/_sessions.json`이 세션과 캠페인의 1:1 소유권을 유지합니다. 다른 세션·하네스로 넘길 때는 자동 덮어쓰기를 막고 사용자 승인 근거(`--ref`)를 동반한 `session handover`로 `fencing_token`을 올려 이관하며, 구 세션은 `session-fenced`로 차단합니다.
+- **공유 자원 임대와 조정**: 여러 캠페인이 공유하는 워커 에이전트·도구는 `campaigns/_resources/<자원>.lease.json` 임대(`resource lease|heartbeat|release|yield`)로 배타 사용하고, 충돌·양보·인계 결정은 `campaigns/_coord/decisions.jsonl`(`coord add|ack|list`)에 남깁니다. TTL이 만료돼도 보유자의 프로세스·유닛·원격 작업이 살아 있으면 자동 회수하지 않습니다.
+- **선택 스킬·MCP 런타임 격리**: `pre-tool-hook`(`PreToolUse`)이 `skill-activation.yaml`과 바인딩 캠페인의 `activation.json`(선택 스킬 정본 매니페스트)을 대조해 비허용 선택 스킬의 호출·경로 접근과 그 MCP 서버 호출(Level 2 런타임 거부)을 세션 단위로 차단합니다. `check_campaign.py --cross`가 다중 캠페인 불변식을 읽기 전용으로 검증합니다.
 
 ### 2) 세션 리볼빙
 
@@ -102,7 +106,7 @@ python3 -B "$PM" watch doctor
 (
   set -euo pipefail
   SOURCE="/absolute/path/to/progress-monitor"   # 이 저장소를 받은 폴더(git clone)
-  VERSION="v1.5.0"
+  VERSION="v1.6.0"
   PROJECT="/absolute/path/to/project"           # 설치할 프로젝트 루트
   DEST="$PROJECT/.claude/skills/progress-monitor"
 
@@ -110,12 +114,12 @@ python3 -B "$PM" watch doctor
   mkdir -p "$DEST"
   git -C "$SOURCE" archive "$VERSION" | tar -x -C "$DEST"
   python3 -B "$DEST/scripts/package_manifest.py" --check "$DEST" \
-    --against "$SOURCE" --ref "$VERSION"                         # MANIFEST OK (…, same bytes as v1.5.0)
+    --against "$SOURCE" --ref "$VERSION"                         # MANIFEST OK (…, same bytes as v1.6.0)
 )
 ```
 
 - **Claude Code**는 `.claude/skills/progress-monitor/`를 프로젝트 스킬로 읽습니다.
-- **Codex**와 **Antigravity CLI**만 쓰면 위 `DEST`를 `$PROJECT/.agents/skills/progress-monitor`로 바꿉니다.
+- **Codex**와 **Antigravity CLI**만 쓰면 탐색 경로인 `$PROJECT/.agents/skills/progress-monitor`로 위 `DEST`를 바꿉니다.
 - **여러 하네스를 함께** 쓰면 한쪽에 설치하고 다른 쪽은 디렉터리 심볼릭 링크로 잇습니다.
 
   ```bash
@@ -135,10 +139,11 @@ Rust판(2.x)은 `logic-rust` 브랜치에 있습니다. Rust판 2.4.0에는 감�
 python3 -B .claude/skills/progress-monitor/scripts/pm.py init            # dry-run: created / kept / hooks
 python3 -B .claude/skills/progress-monitor/scripts/pm.py init --apply    # 실제로 만든다
 python3 -B .claude/skills/progress-monitor/scripts/check_campaign.py     # 틀 검사: "status": "PASS"
+python3 -B .claude/skills/progress-monitor/scripts/check_campaign.py --cross  # 교차 검사: "CROSS_LINT OK"
 ```
 
 - `--apply`는 `campaigns/README.md`와 `campaigns/_template/`를 만듭니다. **이미 있는 파일은 고치지 않고** `kept`로 보고합니다. 여러 번 불러도 같습니다.
-- 훅 파일(`.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`)은 **없을 때만** 만듭니다. 파일이 있으면 고치지 않고 넣을 조각(`snippet`)을 출력합니다. 조각에서 빠진 항목(`Stop`, `PostToolUse`)을 직접 더하세요. 이미 훅이 있으면 `present`로 보고합니다. `Stop`만 깔린 설치본은 `init`을 다시 부르고 `post_tool`이 `missing`인지 확인하세요.
+- 훅 파일(`.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`)은 **없을 때만** 만듭니다. 파일이 있으면 고치지 않고 넣을 조각(`snippet`)을 출력합니다. 조각에서 빠진 항목(`Stop`, `PostToolUse`(Claude·Codex), `PreToolUse`(3종 모두, Antigravity CLI는 그룹형 `matcher` 배열))을 직접 더하세요. 이미 훅이 있으면 `present`로 보고합니다. 이전 설치본은 `init`을 다시 부르고 `post_tool`이나 `pre_tool`이 `missing`인지 확인하세요.
 - 기본 `--harness both`는 Claude Code와 Codex 두 파일만 다룹니다. 한 하네스만 쓰면 `--harness claude`·`codex`·`agy`, 세 하네스를 모두 깔려면 `--harness all`을 줍니다.
 - 출력의 `ignore_hint`는 캠페인 인스턴스를 Git에서 빼는 `.gitignore` 예시입니다. 필요하면 직접 더합니다. `init`은 `.gitignore`를 건드리지 않습니다.
 - Codex는 신뢰한 프로젝트의 훅만 읽습니다. 시작할 때의 검토 화면이나 `/hooks`에서 신뢰하세요. 검토하지 않은 훅은 알림 없이 건너뜁니다. 형식과 확인 절차는 `references/hooks.md`에 있습니다.
@@ -146,28 +151,30 @@ python3 -B .claude/skills/progress-monitor/scripts/check_campaign.py     # 틀 �
 ## 캠페인 한 번 돌리기
 
 1. 1계층 문서를 준비합니다. 최소한 **plan**(목표, 범위, 수용 기준, 검사, 상한, 처음의 cell과 묶음)과 **checklist**(수용 항목과 검사)가 있어야 합니다. 이름과 위치는 프로젝트가 정합니다. 프로젝트에 이런 규칙이 없으면 `references/contract.md`를 최소 규칙으로 씁니다.
-2. `campaigns/_template`을 `campaigns/<camp-id>/`로 복사하고 `<<FILL>>`을 plan대로 채웁니다. `campaigns/ACTIVE`에 인스턴스 이름을 적습니다. 다른 캠페인이 이미 활성이고 그 캠페인을 닫지 않고 이 캠페인을 먼저 하려면, 사용자의 결정으로 그 캠페인을 `pause --reason <사유>`로 일시정지합니다. 나중에 `resume <camp-id> --reason <사유>`로 다시 이어 갑니다.
-3. 에이전트에게 "progress-monitor로 캠페인을 열어줘"라고 요청합니다. 에이전트는 브리핑 설정 두 가지를 묻고 `open`을 부르고 감시를 켠 뒤, `status`의 할 일을 위에서부터 합니다.
-4. 끝나면 마지막 전체 검증의 결과가 checklist에 통합 검증으로 적힙니다. **수용은 사람이 합니다.** 실행기와 lint는 수용을 판정하지 않습니다. 일시정지한 캠페인은 재개한 뒤 끝냅니다.
+2. `campaigns/_template`을 `campaigns/<camp-id>/`로 복사하고 `<<FILL>>`을 plan대로 채웁니다. 서로 다른 대상 저장소를 다루는 캠페인은 별도 세션에서 동시에 열 수 있습니다. 같은 대상 저장소에서 다른 캠페인이 이미 활성이고 닫지 않고 이 캠페인을 먼저 하려면, 사용자의 결정으로 기존 캠페인을 `--instance <기존> pause --reason <사유>`로 일시정지한 뒤 이 캠페인을 엽니다.
+3. 에이전트에게 "progress-monitor로 캠페인을 열어줘"라고 요청합니다. 에이전트는 브리핑 설정 두 가지를 묻고 `--instance <camp-id> open [--harness ... --session ...]`을 부르고 감시를 켠 뒤, `status`의 할 일을 위에서부터 합니다. 활성 캠페인이 둘 이상이면 `status --all`이나 `watch overview`로 한눈에 확인합니다.
+4. 끝나면 마지막 전체 검증의 결과가 checklist에 통합 검증으로 적힙니다. **수용은 사람이 합니다.** 실행기와 lint는 수용을 판정하지 않습니다. 일시정지한 캠페인은 재개한 뒤 끝내고, 감시를 켠 캠페인은 `watch uninstall --apply` 뒤 `close`로 닫습니다.
 
 움직이는 예를 보려면 `assets/examples/`의 합성 캠페인을 보세요. cell 둘, 묶음 하나, 마지막 전체 검증 하나로 된 작은 예제이며, `scripts/smoke_install.py`가 빈 임시 프로젝트에 설치해 끝까지 돌립니다.
 
 ## 명령 요약
 
-`python3 -B <스킬 폴더>/scripts/pm.py [--campaigns <폴더>] [--executor <실행자>] <명령>`. 출력은 JSON입니다. 종료 코드는 성공 0, 검사 실패나 거절 1, 사용법 오류나 읽을 수 없는 입력 2입니다(`stop-hook`은 늘 0).
+`python3 -B <스킬 폴더>/scripts/pm.py [--campaigns <폴더>] [--instance <이름>] [--executor <실행자>] <명령>`. 출력은 JSON입니다. 종료 코드는 성공 0, 검사 실패나 거절 1, 사용법 오류나 읽을 수 없는 입력 2입니다(훅 명령은 늘 0).
 
 | 무리 | 명령 |
 |---|---|
 | 설치 | `init [--harness claude\|codex\|agy\|both\|all] [--apply]` |
-| 열기와 보기 | `open`, `pause --reason`, `resume <camp-id> --reason`, `status`, `metrics`, `brief` |
+| 열기·닫기와 보기 | `open [--harness --session --pid]`, `close [--reason]`, `pause --reason`, `resume <camp-id> --reason`, `status [--all]`, `metrics`, `brief` |
 | 설정 | `briefing set`, `policy set`, `approval add\|revoke` |
-| 감시 | `watch bind\|install\|uninstall\|doctor\|listen\|wait\|claim\|pause\|resume\|tick` |
+| 세션·인계 | `session bind\|unbind\|list\|bind-delegate\|yield\|handover` |
+| 공유 자원·조정 | `resource lease\|heartbeat\|release\|yield\|list\|status`, `coord add\|ack\|list` |
+| 감시 | `watch bind\|install\|uninstall\|doctor\|listen\|wait\|claim\|pause\|resume\|tick\|overview` |
 | 단계 | `phase start\|close\|retry <cell> <phase>` |
 | 검증 | `gate run <group>`, `gate reopen`, `final run`, `check invalidate`, `check run` |
 | 항목 검증·이력 | `type set\|backfill`, `verify plan\|close`, `index rebuild`, `history`, `receipts import` |
 | 방향 조정 | `cell add\|cancel\|move\|reopen\|stop\|resume\|close`, `explore open\|close` |
 | 검토와 사람 | `review record`, `cell close [--accept-ref]`, `hitl open\|answer`, `event` |
-| 훅 | `stop-hook --harness claude\|codex\|agy`, `post-tool-hook --harness claude\|codex`, `monitor reset` |
+| 훅 | `stop-hook --harness claude\|codex\|agy`, `post-tool-hook --harness claude\|codex\|agy`, `pre-tool-hook --harness claude\|codex\|agy`, `monitor reset` |
 
 언제 무엇을 부르는지는 `SKILL.md`, 파일 형식은 `campaigns/README.md`(패키지 사본 `assets/campaigns/README.md`)가 정본입니다.
 
@@ -180,8 +187,9 @@ progress-monitor/
 ├─ references/              gate.md · verify.md · monitor.md · watch.md · direction.md · hooks.md · contract.md
 ├─ scripts/
 │  ├─ pm.py                 실행기 (init 포함)
+│  ├─ pm_multi.py           다중 캠페인·세션 1:1·인계·공유 자원·조정·PreToolUse 격리
 │  ├─ pm_watch.py           감시기 (pm watch)
-│  ├─ check_campaign.py     틀·인스턴스 형식 검사(읽기만 함, 자체 음성 대조 포함)
+│  ├─ check_campaign.py     틀·인스턴스·교차(`--cross`) 형식 검사(읽기만 함, 자체 음성 대조 포함)
 │  ├─ smoke_install.py      빈 임시 프로젝트 설치 연기
 │  ├─ sanitize_check.py     배포 위생 검사(배포자용)
 │  └─ package_manifest.py   PACKAGE_MANIFEST 생성·검증, 설치본과 태그의 직접 비교
