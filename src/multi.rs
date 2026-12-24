@@ -1686,6 +1686,13 @@ pub fn lease_expired(lease: &Obj, moment: Option<Moment>) -> Res<bool> {
     Ok(current >= exp)
 }
 
+/// Maximum local timestamp accepted by ISO 8601 / Python `datetime` (`9999-12-31T23:59:59.999999`).
+const MAX_DATETIME_US: i64 = 253_402_300_799_999_999;
+/// Minimum local timestamp accepted by ISO 8601 / Python `datetime` (`0001-01-01T00:00:00.000000`).
+const MIN_DATETIME_US: i64 = -62_135_596_800_000_000;
+/// Maximum TTL span across the full `0001..=9999` calendar range, in seconds.
+const MAX_LEASE_TTL_S: f64 = (MAX_DATETIME_US - MIN_DATETIME_US) as f64 / 1e6;
+
 fn lease_ttl_seconds(args: &Args) -> Res<f64> {
     let ttl_s = args.opt("--ttl-seconds");
     let ttl_m = args.opt("--ttl-minutes");
@@ -1696,19 +1703,51 @@ fn lease_ttl_seconds(args: &Args) -> Res<f64> {
     }
     if let Some(raw) = ttl_s {
         let val = parse_float(raw)?;
-        if val <= 0.0 {
+        if !val.is_finite() || val <= 0.0 {
             return Err(PmError::usage("--ttl-seconds must be positive"));
+        }
+        if val > MAX_LEASE_TTL_S {
+            return Err(PmError::usage("--ttl-seconds is out of range"));
         }
         return Ok(val);
     }
     if let Some(raw) = ttl_m {
         let val = parse_float(raw)?;
-        if val <= 0.0 {
+        if !val.is_finite() || val <= 0.0 {
             return Err(PmError::usage("--ttl-minutes must be positive"));
         }
-        return Ok(val * 60.0);
+        let secs = val * 60.0;
+        if !secs.is_finite() || secs > MAX_LEASE_TTL_S {
+            return Err(PmError::usage("--ttl-minutes is out of range"));
+        }
+        return Ok(secs);
     }
     Ok(DEFAULT_LEASE_TTL_S)
+}
+
+fn lease_expiry_moment(moment: Moment, ttl_s: f64) -> Res<Moment> {
+    if !ttl_s.is_finite() || ttl_s <= 0.0 {
+        return Err(PmError::usage("lease TTL must be positive"));
+    }
+    let exp_us_f = (ttl_s * 1e6).round_ties_even();
+    if !exp_us_f.is_finite() || exp_us_f < 0.0 || exp_us_f >= i64::MAX as f64 {
+        return Err(PmError::usage("lease TTL is out of range"));
+    }
+    let exp_us = exp_us_f as i64;
+    let utc_us = moment
+        .utc_us
+        .checked_add(exp_us)
+        .ok_or_else(|| PmError::usage("lease TTL is out of range"))?;
+    let local_us = utc_us
+        .checked_add(moment.offset_us)
+        .ok_or_else(|| PmError::usage("lease TTL is out of range"))?;
+    if !(MIN_DATETIME_US..=MAX_DATETIME_US).contains(&local_us) {
+        return Err(PmError::usage("lease TTL is out of range"));
+    }
+    Ok(Moment {
+        utc_us,
+        offset_us: moment.offset_us,
+    })
 }
 
 fn queue_insert(
@@ -1870,8 +1909,7 @@ pub fn cmd_resource_lease(base: &Path, executor: &str, paths: &Paths, args: &Arg
         .and_then(Value::as_object);
     let moment = now()?;
     let now_iso = stamp(moment);
-    let exp_us = (ttl_s * 1e6).round_ties_even() as i64;
-    let exp_iso = stamp(moment.plus_us(exp_us));
+    let exp_iso = stamp(lease_expiry_moment(moment, ttl_s)?);
     let existing = if path.is_file() {
         match read_json(&path, None)? {
             Value::Object(map) => Some(map),
@@ -2130,9 +2168,9 @@ pub fn cmd_resource_heartbeat(base: &Path, _executor: &str, paths: &Paths, args:
         ));
     }
     let moment = now()?;
-    let exp_us = (ttl_s * 1e6).round_ties_even() as i64;
+    let exp_iso = stamp(lease_expiry_moment(moment, ttl_s)?);
     lease.set("heartbeat_utc", stamp(moment));
-    lease.set("expires_utc", stamp(moment.plus_us(exp_us)));
+    lease.set("expires_utc", exp_iso);
     write_json(&path, &Value::Object(lease.clone()))?;
     Ok(obj([
         ("ok", Value::Bool(true)),

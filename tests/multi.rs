@@ -950,3 +950,99 @@ fn stop_hook_unopened_guard_multi_routing_and_cross_lint_negatives() {
         assert!(rules.contains(&expected), "missing {expected} in {rules:?}");
     }
 }
+
+#[test]
+fn resource_lease_and_heartbeat_reject_non_finite_and_overflow_ttl() {
+    let sb = Sandbox::new();
+    sb.set_env("PM_NOW", "2026-05-02T00:00:00+00:00");
+
+    let bad_ttls: [(&str, &str); 7] = [
+        ("--ttl-seconds", "nan"),
+        ("--ttl-seconds", "inf"),
+        ("--ttl-seconds", "1e15"),
+        ("--ttl-seconds", "252000000000"),
+        ("--ttl-minutes", "nan"),
+        ("--ttl-minutes", "inf"),
+        ("--ttl-minutes", "1e308"),
+    ];
+
+    let bad_lease_path = sb.base.join("_resources").join("gpu-bad.lease.json");
+    for (flag, raw) in bad_ttls {
+        let out = sb.no_code(
+            &[
+                "resource",
+                "lease",
+                "gpu-bad",
+                "--instance",
+                "camp",
+                "--cell",
+                "a1",
+                flag,
+                raw,
+            ],
+            2,
+        );
+        assert!(
+            out["error"].as_str().is_some_and(|msg| !msg.is_empty()),
+            "expected usage error for lease {flag} {raw}: {out}"
+        );
+        assert!(
+            !bad_lease_path.exists(),
+            "lease file must not be written for {flag} {raw}"
+        );
+    }
+
+    sb.ok(&[
+        "resource",
+        "lease",
+        "gpu-hb",
+        "--instance",
+        "camp",
+        "--cell",
+        "a1",
+        "--ttl-seconds",
+        "60",
+    ]);
+    let hb_lease_path = sb.base.join("_resources").join("gpu-hb.lease.json");
+    let before = Sandbox::read(&hb_lease_path);
+
+    for (flag, raw) in bad_ttls {
+        let out = sb.no_code(
+            &[
+                "resource",
+                "heartbeat",
+                "gpu-hb",
+                "--instance",
+                "camp",
+                flag,
+                raw,
+            ],
+            2,
+        );
+        assert!(
+            out["error"].as_str().is_some_and(|msg| !msg.is_empty()),
+            "expected usage error for heartbeat {flag} {raw}: {out}"
+        );
+        assert_eq!(
+            Sandbox::read(&hb_lease_path),
+            before,
+            "lease file must not be modified for heartbeat {flag} {raw}"
+        );
+    }
+
+    let renewed = sb.ok(&[
+        "resource",
+        "heartbeat",
+        "gpu-hb",
+        "--instance",
+        "camp",
+        "--ttl-seconds",
+        "120",
+    ]);
+    assert_eq!(renewed["outcome"], "renewed");
+    assert_eq!(
+        renewed["lease"]["expires_utc"],
+        "2026-05-02T00:02:00.000000+00:00"
+    );
+    sb.unset_env("PM_NOW");
+}
