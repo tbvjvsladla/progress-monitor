@@ -2147,6 +2147,74 @@ class MultiWatchTests(unittest.TestCase):
         self.assertEqual(heard["kind"], "handover-request")
         self.assertIn("session yield", heard["message"])
 
+    def test_r1_1_closed_meanwhile_allows_send_and_launch_with_multi_active(self):
+        sb = Watch(self)
+        sb.bind()
+        self.add_second(sb, "camp2")
+        sb.ok("--instance", "camp2", "open")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp", "camp2"])
+
+        # Bound camp triggers send() (codex queue) while ACTIVE has 2 lines
+        sb.ok("watch", "tick", "--instance", "camp")
+        sb.at(25)
+        out_send = sb.ok("watch", "tick", "--instance", "camp")
+        self.assertEqual(out_send["state"], "resume-requested")
+        self.assertEqual(len(sb.calls("codex")), 1)
+        self.assertEqual(sb.watch()["message"]["status"], "queued")
+
+        # Unbound camp2 triggers launch() (systemd-run) while ACTIVE has 2 lines
+        sb.ok("watch", "tick", "--instance", "camp2")
+        sb.at(50)
+        out_launch = sb.ok("watch", "tick", "--instance", "camp2")
+        self.assertEqual(out_launch["state"], "resume-requested")
+        self.assertEqual(len(sb.workers()), 1)
+        w2_state = sb.read(sb.base / "camp2" / "watch.json")
+        self.assertIsNotNone(w2_state["worker"])
+        self.assertFalse(w2_state["worker"]["intent"])
+
+    def test_r1_2_start_worker_sets_pm_instance_for_pre_tool_hook(self):
+        sb = Watch(self)
+        self.add_second(sb, "camp2")
+        sb.ok("--instance", "camp2", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  anti-code-slop: off\n",
+            encoding="utf-8",
+        )
+        sb.write(sb.base / "camp2" / "activation.json", {
+            "mode": "manifest", "state": "open", "requested": ["code-review"],
+        })
+
+        sb.ok("watch", "tick", "--instance", "camp2")
+        sb.at(25)
+        sb.ok("watch", "tick", "--instance", "camp2")
+        self.assertEqual(len(sb.workers()), 1)
+        worker_args = sb.workers()[0]
+        self.assertIn("--setenv=PM_WORKER=1", worker_args)
+        self.assertIn("--setenv=PM_INSTANCE=camp2", worker_args)
+        self.assertIn(f"--setenv=PM_CAMPAIGNS_DIR={sb.base}", worker_args)
+
+        # Worker env passed by systemd-run resolves camp2 in pre-tool-hook for headless worker
+        setenv = dict(
+            arg[len("--setenv="):].split("=", 1)
+            for arg in worker_args
+            if arg.startswith("--setenv=") and "=" in arg[len("--setenv="):]
+        )
+        with mock.patch.dict(os.environ, {"PM_WORKER": setenv["PM_WORKER"], "PM_INSTANCE": setenv["PM_INSTANCE"]}):
+            code, ok_res = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+                "session_id": "headless-worker-sess", "tool_name": "Read",
+                "tool_input": {"file_path": "skills/code-review/SKILL.md"},
+            }))
+            self.assertEqual((code, ok_res), (0, None))
+            code, deny_res = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+                "session_id": "headless-worker-sess", "tool_name": "Read",
+                "tool_input": {"file_path": "skills/anti-code-slop/SKILL.md"},
+            }))
+            self.assertEqual(code, 0)
+            self.assertEqual(deny_res["hookSpecificOutput"]["permissionDecision"], "deny")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -496,6 +496,7 @@ def bind_session(
     import pm_watch
 
     with root_lock(base):
+        target_camp = camp if camp is not None else pm.Campaign(base, executor, instance=instance)
         validate_session_bind(base, instance, harness, session)
         data = read_sessions(base)
         moment = pm.stamp()
@@ -532,7 +533,6 @@ def bind_session(
             }
         data["bindings"][instance] = binding
         write_sessions(base, data)
-        target_camp = camp if camp is not None else pm.Campaign(base, executor, instance=instance)
         watch_bound = _sync_campaign_binding(
             target_camp, binding, sync_watch=sync_watch, hold_camp_lock=not camp_locked
         )
@@ -940,7 +940,7 @@ def holder_live(holder: dict | None) -> bool:
     if holder.get("unit"):
         import pm_watch
 
-        if pm_watch.unit_state(str(holder["unit"])) == "running":
+        if pm_watch.unit_state(str(holder["unit"])) != "ended":
             return True
     remote_ref = holder.get("remote_ref")
     if isinstance(remote_ref, str) and remote_ref.strip():
@@ -1521,10 +1521,6 @@ def resolve_session_campaign(
     if not session:
         return None, None, None
 
-    fenced = is_fenced(data, harness, session)
-    if fenced and fenced.get("campaign") in active_set:
-        return str(fenced["campaign"]), None, fenced
-
     for camp_id, binding in data["bindings"].items():
         if camp_id in active_set and binding.get("harness") == harness and binding.get("session") == session:
             return camp_id, binding, None
@@ -1551,6 +1547,10 @@ def resolve_session_campaign(
                         and binding.get("session") == parent_sid
                     ):
                         return camp_id, binding, None
+
+    fenced = is_fenced(data, harness, session)
+    if fenced and fenced.get("campaign") in active_set:
+        return str(fenced["campaign"]), None, fenced
 
     return None, None, None
 

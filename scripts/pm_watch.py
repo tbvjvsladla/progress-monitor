@@ -759,8 +759,8 @@ def start_worker(camp: pm.Campaign, worker: dict) -> str | None:
     command = worker_command(camp, worker["harness"], worker["prompt"])
     script = f'{shlex.join(command)} </dev/null >"$0" 2>&1; echo $? >"$1"'
     args = ["systemd-run", "--user", "--collect", f"--unit={worker['unit']}", f"--working-directory={pm.REPO}",
-            "--setenv=PM_WORKER=1", f"--setenv=PM_CAMPAIGNS_DIR={camp.base}", f"--setenv=PM_PROJECT_ROOT={pm.REPO}",
-            f"--setenv=PM_EXECUTOR=pm-watch/{worker['harness']}"]
+            "--setenv=PM_WORKER=1", f"--setenv=PM_INSTANCE={camp.dir.name}", f"--setenv=PM_CAMPAIGNS_DIR={camp.base}",
+            f"--setenv=PM_PROJECT_ROOT={pm.REPO}", f"--setenv=PM_EXECUTOR=pm-watch/{worker['harness']}"]
     args += [f"--setenv={name}={os.environ[name]}"
              for name in ("PATH", "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR") if os.environ.get(name)]
     args += ["/bin/sh", "-c", script, str(camp.dir / worker["log"]), str(camp.dir / worker["exit"])]
@@ -1401,9 +1401,13 @@ def prepare_worker(camp: pm.Campaign, state: dict, action: dict) -> dict:
 
 def closed_meanwhile(camp: pm.Campaign, state: dict) -> bool:
     """True when the campaign or the watcher was paused or closed since the tick decided. The lock is held."""
-    active = camp.base / "ACTIVE"
-    current = active.read_text(encoding="utf-8").strip() if active.is_file() else ""
-    return bool(state["paused"]) or current != camp.dir.name or skip_reason(camp) is not None
+    import pm_multi
+
+    return (
+        bool(state["paused"])
+        or camp.dir.name not in pm_multi.active_instances(camp.base)
+        or skip_reason(camp) is not None
+    )
 
 
 def tell(camp: pm.Campaign, text: str) -> None:

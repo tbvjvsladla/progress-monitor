@@ -21,6 +21,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve()
 SCRIPT = HERE.parents[1] / "scripts" / "pm.py"
@@ -2407,6 +2408,97 @@ class MultiCampaignTests(unittest.TestCase):
         rules = {f["rule"] for f in json.loads(bad.stdout)["findings"]}
         self.assertIn("session-duplicate", rules)
         self.assertIn("delegate-invalid", rules)
+
+    def test_r1_3_resource_unit_unknown_state_refuses_reclaim(self):
+        import pm_watch
+
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+
+        t0 = datetime(2026, 5, 2, 0, 0, 0, tzinfo=timezone.utc)
+        with mock.patch.dict(os.environ, {"PM_NOW": t0.isoformat()}):
+            leased = sb.ok(
+                "resource", "lease", "gpu-unit", "--instance", "camp", "--cell", "a1",
+                "--ttl-seconds", "60", "--unit", "pm-worker-unknown.service",
+            )
+            self.assertEqual(leased["outcome"], "leased")
+
+        with mock.patch.dict(os.environ, {"PM_NOW": (t0 + timedelta(seconds=120)).isoformat()}):
+            with mock.patch.object(pm_watch, "unit_state", return_value="unknown"):
+                refused = sb.no("resource", "lease", "gpu-unit", "--instance", "camp-b", "--cell", "a1")
+                self.assertEqual(refused["refused"], "resource-expired-but-live")
+            with mock.patch.object(pm_watch, "unit_state", return_value="ended"):
+                reclaimed = sb.ok(
+                    "resource", "lease", "gpu-unit", "--instance", "camp-b", "--cell", "a1", "--ttl-seconds", "60"
+                )
+                self.assertEqual(reclaimed["outcome"], "reclaimed-and-leased")
+                self.assertEqual(reclaimed["reclaimed_from"]["campaign"], "camp")
+
+    def test_r1_4_fenced_session_rebound_to_other_campaign_allowed(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  anti-code-slop: off\n",
+            encoding="utf-8",
+        )
+        sb.write(sb.base / "camp-b" / "activation.json", {
+            "mode": "manifest", "state": "open", "requested": ["code-review"],
+        })
+
+        # Bind claude-a to camp, then hand camp over to agy-1 (fencing claude-a on camp)
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "claude-a")
+        sb.ok("session", "handover", "--instance", "camp", "--harness", "agy", "--session", "agy-1",
+              "--ref", "approved-ho")
+
+        # Rebind claude-a legitimately to camp-b
+        sb.ok("session", "bind", "--instance", "camp-b", "--harness", "claude", "--session", "claude-a")
+
+        # Hooks resolve to active binding camp-b before fenced camp
+        code, allowed = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "claude-a", "tool_name": "Read", "tool_input": {"file_path": "skills/code-review/SKILL.md"},
+        }))
+        self.assertEqual((code, allowed), (0, None))
+        code, denied_unselected = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "claude-a", "tool_name": "Read",
+            "tool_input": {"file_path": "skills/anti-code-slop/SKILL.md"},
+        }))
+        self.assertEqual(code, 0)
+        self.assertEqual(denied_unselected["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertNotIn("session-fenced", denied_unselected["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Direct CLI write to camp remains fenced
+        with mock.patch.dict(os.environ, {"PM_SESSION": "claude-a", "PM_HARNESS": "claude"}):
+            self.assertEqual(
+                sb.no("--instance", "camp", "phase", "start", "a1", "prepare")["refused"],
+                "session-fenced",
+            )
+
+    def test_r1_5_bind_invalid_or_missing_campaign_does_not_pollute_sessions(self):
+        sb = Sandbox(self)
+        # Missing instance folder
+        missing = sb.no("session", "bind", "--instance", "no-such-camp",
+                        "--harness", "claude", "--session", "orphan-1", code=2)
+        self.assertIn("missing", missing["error"])
+        self.assertFalse((sb.base / "_sessions.json").exists())
+
+        # Malformed campaign.json
+        broken = sb.base / "broken-camp"
+        broken.mkdir()
+        (broken / "campaign.json").write_text("{", encoding="utf-8")
+        sb.no("session", "bind", "--instance", "broken-camp",
+              "--harness", "claude", "--session", "orphan-2", code=2)
+        self.assertFalse((sb.base / "_sessions.json").exists())
+
+        # --cross stays clean
+        done = subprocess.run([sys.executable, "-B", str(LINT), "--cross", "--campaigns", str(sb.base)],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("CROSS_LINT OK", done.stdout)
 
 
 if __name__ == "__main__":
