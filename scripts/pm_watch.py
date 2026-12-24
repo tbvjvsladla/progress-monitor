@@ -1673,16 +1673,23 @@ def stop_hook_holds(camp: pm.Campaign) -> bool:
 
 
 def post_tool(camp: pm.Campaign, payload: dict) -> str | None:
-    """Text to add to a long turn: a due briefing, a stall nudge, or that a worker is running."""
+    """Text to add to a long turn: handover notice, a due briefing, a stall nudge, or that a worker is running."""
+    import pm_multi
     if subagent_call(payload, payload["harness"]):
         return None
-    hook_seen(camp, "post_tool", payload["harness"], str(payload.get("session_id")))
+    session = str(payload.get("session_id") or payload.get("conversationId") or "")
+    if pm_multi.is_session_fenced(camp.base, camp.dir.name, payload["harness"], session):
+        return f"[{pm.TOOL}] session-fenced: 이 세션의 캠페인 소유권이 종료되었다. 작업을 중단한다."
+    notice = pm_multi.handover_notice(camp.base, camp.dir.name, payload["harness"], session)
+    if notice:
+        return notice
+    hook_seen(camp, "post_tool", payload["harness"], session)
     refresh_binding(camp, payload)
     if not watched(camp):
         return None
     state = load_state(camp)
     bound, message, worker, nudge = state["bound"], state["message"], state["worker"], state["nudge"]
-    if not bound or bound["session"] != str(payload.get("session_id")):
+    if not bound or bound["session"] != session:
         return None
     texts = []
     if message and message["channel"] == "hook" and not message["injected"]:
@@ -1704,40 +1711,33 @@ def post_tool(camp: pm.Campaign, payload: dict) -> str | None:
 # Commands
 
 def cmd_bind(camp: pm.Campaign, args: argparse.Namespace) -> dict:
-    variable = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}.get(args.harness)
-    session = args.session or (os.environ.get(variable) if variable else None)
-    if not session:
-        raise pm.Usage("watch bind needs --session (or run it inside the session, which sets CODEX_THREAD_ID for "
-                       "Codex and CLAUDE_CODE_SESSION_ID for Claude Code)")
-    pid = args.pid or harness_process(args.harness)
-    bound = {"harness": args.harness, "session": session, "transcript": find_transcript(args.harness, session),
-             "pid": pid, "pid_start": pm.process_start(pid) if pid else None, "pid_ns": pm.pid_namespace(),
-             "since": pm.stamp()}
-    with camp.lock():
-        state = load_state(camp)
-        bound["opened"] = window_opened(state["bound"], bound)
-        state.update(bound=bound, message=None, transcript=None, writer=None, nudge=None, last_delivery=None,
-                     resumed_interrupts=0, chat=None, dry=[], subagents={}, earlier=[])
-        save_state(camp, state)
-        drop_outbox(camp)
-        monitor = camp.monitor()
-        monitor["session"] = session
-        camp.save_monitor(monitor)
-    return {"ok": True, "bound": bound}
+    import pm_multi
+    session = pm_multi.session_from_env(args.harness, args.session)
+    _binding, watch_bound = pm_multi.bind_session(
+        camp.base,
+        camp.dir.name,
+        args.harness,
+        session,
+        pid=args.pid,
+        sync_watch=True,
+        executor=camp.executor,
+        camp=camp,
+    )
+    return {"ok": True, "bound": watch_bound}
 
 
 def scheduled(base: Path, executor: str, args: argparse.Namespace) -> dict:
     """`watch tick` and `watch alert` as a timer calls them: a paused or closed campaign is not an error."""
-    active = base / "ACTIVE"
-    current = active.read_text(encoding="utf-8").strip() if active.is_file() else ""
-    name = args.instance or current
+    import pm_multi
+    actives = pm_multi.active_instances(base)
+    name = args.instance or (actives[0] if len(actives) == 1 else "")
     if args.action == "alert":
         if not name or not pm.NAME.match(name) or not (base / name).is_dir():
             raise pm.Usage("watch alert: no campaign instance to report about")
         return {"ok": notify(base / name, f"감시 점검이 실패했다: {name}"), "alerted": name}
-    if not current or name != current:
+    if not name or name not in actives:
         return {"ok": True, "skipped": "inactive"}
-    return run_tick(pm.Campaign(base, executor), args.dry_run)
+    return run_tick(pm.Campaign(base, executor, instance=name), args.dry_run)
 
 
 def on_pause(camp: pm.Campaign) -> None:
@@ -1810,13 +1810,16 @@ def cmd_listen(camp: pm.Campaign, args: argparse.Namespace) -> dict:
                 state = load_state(camp)
                 message = state["message"]
                 outbox.unlink()
+                if isinstance(data, dict) and data.get("kind") == "handover-request":
+                    return {"ok": True, **data}
                 current = message and message["channel"] == "listen" and message["tick"] == data["tick"]
                 if current:          # taken, not yet seen in the session: the next due briefing may go out
                     message["status"] = "handed"
                     save_state(camp, state)
             if current:
                 return {"ok": True, **data}
-        closed = skip_reason(camp) if (camp.base / "ACTIVE").is_file() else "inactive"
+        import pm_multi
+        closed = skip_reason(camp) if camp.dir.name in pm_multi.active_instances(camp.base) else "inactive"
         if closed or (args.timeout_s is not None and waited >= args.timeout_s):
             return {"ok": True, "message": None, "ended": closed or "timeout"}
         pause.wait(2)
@@ -2048,6 +2051,38 @@ def metrics_block(camp: pm.Campaign) -> dict:
     return {key: round(value, 3) if isinstance(value, float) else value for key, value in values.items()}
 
 
+def cmd_overview(base: Path, executor: str, args: argparse.Namespace) -> dict:
+    """Summarize all active campaigns with their session bindings, handover state, resources, and watch status."""
+    import pm_multi
+    names = pm_multi.active_instances(base)
+    sessions = pm_multi.read_sessions(base)
+    items = []
+    for name in names:
+        camp = pm.Campaign(base, executor, instance=name)
+        binding = sessions["bindings"].get(name)
+        items.append({
+            "instance": name,
+            "campaign": camp.decl.get("id"),
+            "state": pm.campaign_state(camp.events()),
+            "target": str(camp.root),
+            "canonical_targets": pm_multi.canonical_targets(base, camp.decl),
+            "session_binding": binding,
+            "handover": binding.get("handover") if isinstance(binding, dict) else None,
+            "resources": pm_multi.campaign_resources(base, name),
+            "selected_skills": pm_multi.campaign_allowed_skills(base, name),
+            "actionable_count": len(pm.actionable(camp)),
+            "watch": status_block(camp) if watched(camp) else None,
+        })
+    return {
+        "ok": True,
+        "active": names,
+        "paused": pm.paused_instances(base),
+        "campaigns": items,
+        "resources": pm_multi.list_resources(base),
+        "unacked_coord": [d for d in pm_multi.read_coord_decisions(base) if not d.get("acks")],
+    }
+
+
 def add_commands(branch, leaf, arg) -> None:
     """Register `pm watch <action>` on the executor's parser."""
     watch = branch("watch")
@@ -2068,3 +2103,4 @@ def add_commands(branch, leaf, arg) -> None:
     leaf(watch, "uninstall", cmd_uninstall, arg("--apply", action="store_true"))
     leaf(watch, "doctor", cmd_doctor)
     leaf(watch, "alert", None, instance)
+    leaf(watch, "overview", None)

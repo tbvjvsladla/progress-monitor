@@ -1204,7 +1204,7 @@ class PauseTests(unittest.TestCase):
         self.assertEqual((out["refused"], out["groups"]), ("gate-running", ["_final"]))
         self.assertEqual(self.active(), "camp")
 
-    def test_resume_refuses_another_active_and_unpaused(self):
+    def test_resume_refuses_same_target_active_and_unpaused(self):
         sb = self.sb
         sb.ok("open")
         out = sb.no("resume", "camp", "--reason", "come back")
@@ -1214,7 +1214,7 @@ class PauseTests(unittest.TestCase):
         sb.ok("pause", "--reason", "step aside")
         self.make_active("camp2")
         out = sb.no("resume", "camp", "--reason", "come back")
-        self.assertEqual((out["refused"], out["campaign"]), ("another-campaign-active", "camp2"))
+        self.assertEqual((out["refused"], out["active_campaign"]), ("target-already-active", "camp2"))
         self.assertIn("pause --reason", out["hint"])
         self.assertEqual(self.active(), "camp2")
 
@@ -1985,6 +1985,428 @@ class AgyHookTests(unittest.TestCase):
         stop_entry = agy_cfg["progress-monitor"]["Stop"][0]
         self.assertEqual(stop_entry["type"], "command")
         self.assertIn("stop-hook --harness agy", stop_entry["command"])
+        pre_group = agy_cfg["progress-monitor"]["PreToolUse"][0]
+        self.assertEqual(pre_group["matcher"], "*")
+        self.assertIn("pre-tool-hook --harness agy", pre_group["hooks"][0]["command"])
+        claude_cfg = json.loads((project / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+        self.assertIn("pre-tool-hook --harness claude", claude_cfg["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        codex_cfg = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("pre-tool-hook --harness codex", codex_cfg["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+
+
+class MultiCampaignTests(unittest.TestCase):
+    """Multi-line ACTIVE, --instance, target exclusivity, 1:1 sessions, handover, resources, coord, pre-tool-hook."""
+
+    def add_campaign(self, sb: Sandbox, name: str, target_rel: str, *, git_init: bool = True,
+                     extra_target: dict | None = None, owns: list[str] | None = None) -> Path:
+        target_dir = sb.tmp / target_rel
+        if not target_dir.exists():
+            target_dir.mkdir(parents=True)
+            if git_init:
+                sb.git("init", "-q", ".", cwd=target_dir)
+                sb.commit("alpha/state.txt", "alpha-ok\n", "init", cwd=target_dir)
+                sb.commit("beta/state.txt", "beta-ok\n", "init", cwd=target_dir)
+            else:
+                (target_dir / "alpha").mkdir(parents=True, exist_ok=True)
+                (target_dir / "alpha" / "state.txt").write_text("alpha-ok\n", encoding="utf-8")
+        inst = sb.base / name
+        shutil.copytree(sb.inst, inst)
+        for sub in ("gates", "receipts", "logs"):
+            shutil.rmtree(inst / sub, ignore_errors=True)
+        for fname in ("monitor.json", "watch.json", "watch-outbox.json", "activation.json"):
+            (inst / fname).unlink(missing_ok=True)
+        (inst / "journey.jsonl").write_text("", encoding="utf-8")
+        decl = sb.read(inst / "campaign.json")
+        decl["id"] = name
+        decl["target"] = {"root": target_rel, "env_probe": [], **(extra_target or {})}
+        if owns is not None:
+            decl["owns"] = owns
+        sb.write(inst / "campaign.json", decl)
+        return inst
+
+    def test_parallel_active_instance_selection_and_env_injection(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        lines = (sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines, ["camp", "camp-b"])
+
+        # Ambiguous without --instance or PM_INSTANCE -> exit 2
+        err = sb.no("status", code=2)
+        self.assertIn("--instance", err["error"])
+
+        # Explicit --instance and PM_INSTANCE select cleanly
+        self.assertEqual(sb.ok("--instance", "camp", "status")["campaign"], "camp")
+        self.assertEqual(sb.ok("--instance", "camp-b", "status")["campaign"], "camp-b")
+        old_env = os.environ.get("PM_INSTANCE")
+        os.environ["PM_INSTANCE"] = "camp-b"
+        try:
+            self.assertEqual(sb.ok("status")["campaign"], "camp-b")
+        finally:
+            if old_env is None:
+                os.environ.pop("PM_INSTANCE", None)
+            else:
+                os.environ["PM_INSTANCE"] = old_env
+
+        # status --all lists both
+        summary = sb.ok("status", "--all")
+        self.assertEqual(summary["active"], ["camp", "camp-b"])
+        self.assertEqual(set(summary["campaigns"]), {"camp", "camp-b"})
+
+        # PM_INSTANCE and PM_CAMPAIGNS_DIR are injected into phase proof.check
+        proof_path = sb.base / "camp-b" / "cells" / "a1" / "phases" / "prepare.status.json"
+        pdata = sb.read(proof_path)
+        pdata["proof"] = {
+            "check": 'printf "%s|%s" "$PM_INSTANCE" "$PM_CAMPAIGNS_DIR"',
+            "expect": f"camp-b|{sb.base}",
+            "ok": False,
+            "source": None,
+        }
+        sb.write(proof_path, pdata)
+        sb.ok("--instance", "camp-b", "phase", "start", "a1", "prepare")
+        sb.ok("--instance", "camp-b", "phase", "close", "a1", "prepare")
+
+        # pause/resume/close isolate ACTIVE lines
+        sb.ok("--instance", "camp-b", "pause", "--reason", "hold b")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp"])
+        sb.ok("resume", "camp-b", "--reason", "back to b")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp", "camp-b"])
+        self.assertEqual(sb.no("--instance", "camp-b", "close")["refused"], "final-not-passed")
+        closed = sb.ok("--instance", "camp-b", "close", "--reason", "done early")
+        self.assertEqual(closed["closed"], "camp-b")
+        self.assertEqual((sb.base / "ACTIVE").read_text(encoding="utf-8").splitlines(), ["camp"])
+
+    def test_target_exclusivity_same_repo_dot_and_projects(self):
+        sb = Sandbox(self)
+        # Same target repo -> refused
+        self.add_campaign(sb, "camp-dup", "target")
+        refused = sb.no("--instance", "camp-dup", "open")
+        self.assertEqual((refused["refused"], refused["active_campaign"]), ("target-already-active", "camp"))
+
+        # target.root == "." without projects/owns -> exclusive
+        self.add_campaign(sb, "camp-dot-1", ".", git_init=False)
+        self.add_campaign(sb, "camp-dot-2", ".", git_init=False)
+        sb.ok("--instance", "camp-dot-1", "open")
+        dot_refused = sb.no("--instance", "camp-dot-2", "open")
+        self.assertEqual((dot_refused["refused"], dot_refused["active_campaign"]),
+                         ("target-already-active", "camp-dot-1"))
+        sb.ok("--instance", "camp-dot-1", "close", "--reason", "cleanup")
+
+        # target.root == "." with disjoint target.projects -> allowed in parallel
+        proj_a = sb.tmp / "repack_target" / "proj-a"
+        proj_b = sb.tmp / "repack_target" / "proj-b"
+        proj_a.mkdir(parents=True)
+        proj_b.mkdir(parents=True)
+        self.add_campaign(sb, "camp-pa", ".", git_init=False, extra_target={"projects": ["repack_target/proj-a"]})
+        self.add_campaign(sb, "camp-pb", ".", git_init=False, extra_target={"projects": ["repack_target/proj-b"]})
+        self.add_campaign(sb, "camp-pa2", ".", git_init=False, extra_target={"projects": ["repack_target/proj-a"]})
+        sb.ok("--instance", "camp-pa", "open")
+        sb.ok("--instance", "camp-pb", "open")
+        overlap = sb.no("--instance", "camp-pa2", "open")
+        self.assertEqual((overlap["refused"], overlap["active_campaign"]), ("target-already-active", "camp-pa"))
+
+    def test_session_1to1_handover_paths_and_fencing(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open", "--harness", "codex", "--session", "codex-b")
+
+        # 1:1 invariant
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "claude-a")
+        # Idempotent rebind allowed
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "claude-a")
+        # Same session on another campaign -> refused
+        self.assertEqual(
+            sb.no("session", "bind", "--instance", "camp-b", "--harness", "claude", "--session", "claude-a")["refused"],
+            "session-already-bound",
+        )
+        # Different session on already bound campaign -> refused
+        self.assertEqual(
+            sb.no("session", "bind", "--instance", "camp", "--harness", "agy", "--session", "agy-new")["refused"],
+            "campaign-already-bound",
+        )
+
+        # Missing --ref -> handover-approval-required
+        self.assertEqual(
+            sb.no("session", "handover", "--instance", "camp", "--harness", "agy", "--session", "agy-1")["refused"],
+            "handover-approval-required",
+        )
+
+        # Path A (dead / no live pid): immediate handover, fencing_token increments
+        ho_a = sb.ok("session", "handover", "--instance", "camp", "--harness", "agy", "--session", "agy-1",
+                     "--ref", "user-approved-a")
+        self.assertEqual((ho_a["outcome"], ho_a["fencing_token"]), ("handed-over", 2))
+        self.assertEqual(len(sb.events("session-handover")), 1)
+
+        # Fenced old session blocked on CLI write and pre-tool-hook
+        old_sess = os.environ.get("PM_SESSION")
+        os.environ["PM_SESSION"] = "claude-a"
+        try:
+            self.assertEqual(sb.no("--instance", "camp", "phase", "start", "a1", "prepare")["refused"],
+                             "session-fenced")
+        finally:
+            if old_sess is None:
+                os.environ.pop("PM_SESSION", None)
+            else:
+                os.environ["PM_SESSION"] = old_sess
+
+        code, pre_deny = sb.pm("pre-tool-hook", "--harness", "claude",
+                               stdin=json.dumps({"session_id": "claude-a", "tool_name": "Bash",
+                                                 "tool_input": {"command": "echo hi"}}))
+        self.assertEqual(code, 0)
+        self.assertEqual(pre_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("session-fenced", pre_deny["hookSpecificOutput"]["permissionDecisionReason"])
+
+        # Path B (live old session): request -> outbox/hook notice -> yield -> complete
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "agy", "--session", "agy-1",
+              "--pid", str(live.pid))
+        ho_req = sb.ok("session", "handover", "--instance", "camp", "--harness", "claude", "--session", "claude-2",
+                       "--ref", "user-approved-b")
+        self.assertEqual(ho_req["outcome"], "handover-requested")
+        self.assertTrue((sb.inst / "watch-outbox.json").is_file())
+        # Complete before yield is refused
+        self.assertEqual(
+            sb.no("session", "handover", "complete", "--instance", "camp", "--harness", "claude",
+                  "--session", "claude-2", "--ref", "user-approved-b")["refused"],
+            "handover-waiting-yield",
+        )
+        # Old session stop-hook instructs yield (not next cell)
+        code, stop_msg = sb.pm("stop-hook", "--harness", "agy",
+                               stdin=json.dumps({"conversationId": "agy-1", "terminationReason": "NO_TOOL_CALL"}))
+        self.assertEqual(code, 0)
+        self.assertIn("session yield", stop_msg["reason"])
+        # Old session pre-tool-hook denies regular tool, allows session yield
+        _, deny_work = sb.pm("pre-tool-hook", "--harness", "agy",
+                             stdin=json.dumps({"conversationId": "agy-1", "tool_name": "run_command",
+                                               "tool_input": {"CommandLine": "echo work"}}))
+        self.assertEqual(deny_work["decision"], "deny")
+        _, allow_yield = sb.pm("pre-tool-hook", "--harness", "agy",
+                               stdin=json.dumps({"conversationId": "agy-1", "tool_name": "run_command",
+                                                 "tool_input": {"CommandLine": "pm.py session yield --harness agy"}}))
+        self.assertEqual(allow_yield["decision"], "allow")
+
+        sb.ok("session", "yield", "--instance", "camp", "--harness", "agy", "--session", "agy-1")
+        ho_done = sb.ok("session", "handover", "complete", "--instance", "camp", "--harness", "claude",
+                        "--session", "claude-2", "--ref", "user-approved-b")
+        self.assertEqual((ho_done["outcome"], ho_done["fencing_token"]), ("handed-over", 3))
+
+    def test_resources_ttl_safety_priority_queue_coord_and_concurrency(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        self.add_campaign(sb, "camp-c", "target-c")
+        sb.ok("--instance", "camp-b", "open")
+        sb.ok("--instance", "camp-c", "open")
+
+        live = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+
+        t0 = datetime(2026, 5, 1, 0, 0, 0, tzinfo=timezone.utc)
+        old_now = os.environ.get("PM_NOW")
+        try:
+            os.environ["PM_NOW"] = t0.isoformat()
+            leased = sb.ok("resource", "lease", "gpu-worker", "--instance", "camp", "--cell", "a1",
+                           "--ttl-seconds", "60", "--pid", str(live.pid))
+            self.assertEqual(leased["outcome"], "leased")
+            # Heartbeat by holder succeeds, non-holder refused
+            self.assertEqual(sb.ok("resource", "heartbeat", "gpu-worker", "--instance", "camp",
+                                   "--ttl-seconds", "60")["outcome"], "renewed")
+            self.assertEqual(sb.no("resource", "heartbeat", "gpu-worker", "--instance", "camp-b")["refused"],
+                             "not-resource-holder")
+            # Busy -> queued with priority ordering
+            b_busy = sb.no("resource", "lease", "gpu-worker", "--instance", "camp-b", "--cell", "a1", "--priority", "1")
+            c_busy = sb.no("resource", "lease", "gpu-worker", "--instance", "camp-c", "--cell", "a1", "--priority", "5")
+            self.assertEqual((b_busy["refused"], b_busy["queue_pos"]), ("resource-busy", 1))
+            self.assertEqual((c_busy["refused"], c_busy["queue_pos"]), ("resource-busy", 1))
+
+            # Expired + live holder -> refused (no unsafe auto-reclaim)
+            os.environ["PM_NOW"] = (t0 + timedelta(seconds=120)).isoformat()
+            exp_live = sb.no("resource", "lease", "gpu-worker", "--instance", "camp-c", "--cell", "a1")
+            self.assertEqual(exp_live["refused"], "resource-expired-but-live")
+
+            # Kill holder -> expired + dead -> safe reclaim!
+            live.kill()
+            live.wait()
+            reclaimed = sb.ok("resource", "lease", "gpu-worker", "--instance", "camp-c", "--cell", "a1",
+                              "--ttl-seconds", "60")
+            self.assertEqual(reclaimed["outcome"], "reclaimed-and-leased")
+            self.assertEqual(reclaimed["reclaimed_from"]["campaign"], "camp")
+
+            # Yield records coord decision & releases
+            yd = sb.ok("resource", "yield", "gpu-worker", "--instance", "camp-c",
+                       "--to", "camp-b", "--reason", "urgent")
+            self.assertEqual(yd["outcome"], "yielded")
+            dec_id = yd["decision"]["id"]
+            sb.ok("coord", "ack", dec_id, "--instance", "camp-b")
+            listed = sb.ok("coord", "list", "--campaign", "camp-b", "--kind", "yield")["decisions"]
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["acks"][0]["campaign"], "camp-b")
+        finally:
+            if old_now is None:
+                os.environ.pop("PM_NOW", None)
+            else:
+                os.environ["PM_NOW"] = old_now
+
+        # Multi-process concurrency: 6 processes race for one resource -> exactly 1 wins
+        procs = []
+        for idx, inst in enumerate(("camp", "camp-b", "camp-c", "camp", "camp-b", "camp-c")):
+            if idx >= 3:
+                self.add_campaign(sb, f"camp-r{idx}", f"target-r{idx}")
+                sb.ok("--instance", f"camp-r{idx}", "open")
+                inst = f"camp-r{idx}"
+            procs.append(subprocess.Popen(
+                [sys.executable, "-B", str(SCRIPT), "--campaigns", str(sb.base),
+                 "resource", "lease", "race-res", "--instance", inst, "--cell", "a1", "--ttl-seconds", "60"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            ))
+        results = [(p.wait(), json.loads(p.communicate()[0])) for p in procs]
+        winners = [data for code, data in results if code == 0]
+        losers = [data for code, data in results if code == 1]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(len(losers), 5)
+        self.assertTrue(all(d["refused"] == "resource-busy" for d in losers))
+
+    def test_pre_tool_hook_skill_and_mcp_isolation_all_harnesses(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open")
+        (sb.tmp / "skill-activation.yaml").write_text(
+            "schema_version: 1\n"
+            "skills:\n"
+            "  code-review: off\n"
+            "  anti-code-slop: off\n"
+            "  deepeval-pack: off\n"
+            "mcp:\n"
+            "  deepeval-pack:\n"
+            "    server: deepeval\n",
+            encoding="utf-8",
+        )
+        # camp: manifest format {code-review, anti-code-slop}; camp-b: legacy open format {anti-code-slop, deepeval-pack}
+        sb.write(sb.inst / "activation.json", {
+            "mode": "manifest", "state": "open", "requested": ["code-review", "anti-code-slop"],
+            "manifest": {"code-review": {"entrypoint": "skills/code-review/SKILL.md"}},
+        })
+        sb.write(sb.base / "camp-b" / "activation.json", {
+            "state": "open", "requested": ["anti-code-slop", "deepeval-pack"],
+        })
+
+        # Unbound session denied for optional skill & MCP, allowed for base skill
+        _, u_deny = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "Read", "tool_input": {"file_path": "skills/code-review/SKILL.md"}
+        }))
+        self.assertEqual(u_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+        _, u_base = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "Read",
+            "tool_input": {"file_path": "skills/progress-monitor/SKILL.md"}
+        }))
+        self.assertIsNone(u_base)
+
+        # Same-session immediate activation without restart
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "unbound-1")
+        _, now_ok = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "Read", "tool_input": {"file_path": "skills/code-review/SKILL.md"}
+        }))
+        self.assertIsNone(now_ok)
+        # camp still denied deepeval MCP
+        _, deny_mcp = sb.pm("pre-tool-hook", "--harness", "claude", stdin=json.dumps({
+            "session_id": "unbound-1", "tool_name": "mcp__deepeval__run_eval", "tool_input": {}
+        }))
+        self.assertEqual(deny_mcp["hookSpecificOutput"]["permissionDecision"], "deny")
+
+        # camp-b bound to agy: allowed deepeval MCP, denied code-review
+        sb.ok("session", "bind", "--instance", "camp-b", "--harness", "agy", "--session", "agy-b")
+        _, agy_ok = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-b", "stepType": "CORTEX_STEP_TYPE_MCP_TOOL",
+            "tool_input": {"ServerName": "deepeval", "ToolName": "eval"}
+        }))
+        self.assertEqual(agy_ok["decision"], "allow")
+        _, agy_deny = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-b", "tool_name": "read_file",
+            "tool_input": {"Path": "/repo/skills/code-review/SKILL.md"}
+        }))
+        self.assertEqual(agy_deny["decision"], "deny")
+        # agy delegate inherits camp-b, other unbound agy session denied
+        sb.ok("session", "bind-delegate", "--instance", "camp-b", "--harness", "agy", "--session", "agy-child")
+        self.assertIn("no wildcards", sb.no("session", "bind-delegate", "--instance", "camp-b",
+                                            "--harness", "agy", "--session", "*", code=2)["error"])
+        _, child_ok = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-child", "tool_name": "call_mcp_tool",
+            "tool_input": {"ServerName": "deepeval", "ToolName": "eval"}
+        }))
+        self.assertEqual(child_ok["decision"], "allow")
+        _, other_agy = sb.pm("pre-tool-hook", "--harness", "agy", stdin=json.dumps({
+            "conversationId": "agy-stranger", "tool_name": "call_mcp_tool",
+            "tool_input": {"ServerName": "deepeval", "ToolName": "eval"}
+        }))
+        self.assertEqual(other_agy["decision"], "deny")
+
+        # Codex subagent inherits parent via session_meta.parent_thread_id
+        self.add_campaign(sb, "camp-c", "target-c")
+        sb.ok("--instance", "camp-c", "open", "--harness", "codex", "--session", "codex-parent")
+        sb.write(sb.base / "camp-c" / "activation.json", {"mode": "manifest", "state": "open", "requested": ["code-review"]})
+        child_rollout = sb.tmp / "rollout-codex-child.jsonl"
+        child_rollout.write_text(json.dumps({
+            "type": "session_meta",
+            "payload": {"id": "codex-child", "parent_thread_id": "codex-parent"},
+        }) + "\n", encoding="utf-8")
+        _, codex_sub_ok = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+            "session_id": "codex-child", "transcript_path": str(child_rollout),
+            "tool_name": "Skill", "tool_input": {"skill": "code-review"},
+        }))
+        self.assertIsNone(codex_sub_ok)
+        _, codex_sub_deny = sb.pm("pre-tool-hook", "--harness", "codex", stdin=json.dumps({
+            "session_id": "codex-child", "transcript_path": str(child_rollout),
+            "tool_name": "Skill", "tool_input": {"skill": "deepeval-pack"},
+        }))
+        self.assertEqual(codex_sub_deny["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_stop_hook_unopened_guard_and_multi_active_routing(self):
+        # Unopened campaign must not block Stop (fixes v1.5.0 HITL skill-selection deadlock)
+        unopened = Sandbox(self, opened=False)
+        self.assertIsNone(unopened.hook("s1", "claude"))
+
+        # Two active campaigns route strictly 1:1 with zero cross-interference
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open", "--harness", "codex", "--session", "s-b")
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "s-a")
+        out_a = sb.hook("s-a", "claude")
+        self.assertIn("camp", out_a["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(sb.read(sb.base / "camp-b" / "monitor.json")["total_blocks"], 0)
+        out_b = sb.hook("s-b", "codex")
+        self.assertIn("camp-b", out_b["reason"])
+        # Unbound third session is completely ignored
+        self.assertIsNone(sb.hook("s-other", "claude"))
+
+    def test_check_campaign_cross_positive_and_negative(self):
+        sb = Sandbox(self)
+        self.add_campaign(sb, "camp-b", "target-b")
+        sb.ok("--instance", "camp-b", "open", "--harness", "codex", "--session", "s-b")
+        sb.ok("session", "bind", "--instance", "camp", "--harness", "claude", "--session", "s-a")
+        sb.ok("resource", "lease", "worker-1", "--instance", "camp", "--cell", "a1", "--ttl-seconds", "300")
+
+        # Positive control
+        done = subprocess.run([sys.executable, "-B", str(LINT), "--cross", "--campaigns", str(sb.base)],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("CROSS_LINT OK", done.stdout)
+        self.assertEqual(json.loads(done.stdout)["findings"], [])
+
+        # Negative: duplicate session in _sessions.json
+        sdata = sb.read(sb.base / "_sessions.json")
+        sdata["bindings"]["camp-b"]["harness"] = "claude"
+        sdata["bindings"]["camp-b"]["session"] = "s-a"
+        sdata["delegates"]["agy:*"] = {"campaign": "camp", "harness": "agy", "session": "*"}
+        sb.write(sb.base / "_sessions.json", sdata)
+        bad = subprocess.run([sys.executable, "-B", str(LINT), "--cross", "--campaigns", str(sb.base)],
+                             capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1, bad.stdout)
+        self.assertIn("CROSS_LINT FAIL", bad.stdout)
+        rules = {f["rule"] for f in json.loads(bad.stdout)["findings"]}
+        self.assertIn("session-duplicate", rules)
+        self.assertIn("delegate-invalid", rules)
 
 
 if __name__ == "__main__":

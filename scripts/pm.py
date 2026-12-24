@@ -96,14 +96,15 @@ RESERVED_EVENTS = {
     "campaign-open", "phase-start", "phase-retry", "phase-close", "check", "gate", "final",
     "gate-reopen", "cell-add", "cell-cancel", "regroup", "cell-reopen", "cell-stop", "cell-resume",
     "cell-close", "review", "review-accept", "hitl", "hitl-answer", "invalidate", "explore-open", "hang",
-    "monitor-release", "brief", "campaign-pause", "campaign-resume",
+    "monitor-release", "brief", "campaign-close", "campaign-pause", "campaign-resume",
     "cell-type-set", "type-backfill", "verify-plan", "verify-close", "receipts-import",
     "briefing-set", "policy-set", "approval", "approval-revoke",
+    "session-handover", "session-handover-request", "session-yield", "resource-reclaimed",
 }
 # Decisions a person may approve in advance. Every other kind, and `hang`, always goes to the person.
 APPROVAL_KINDS = ("attempt-budget", "forced-rerun", "cell-resume", "approach")
-# The events that move a whole campaign; the last one says whether it is open or paused.
-CAMPAIGN_EVENTS = ("campaign-open", "campaign-pause", "campaign-resume")
+# The events that move a whole campaign; the last one says whether it is open, paused or closed.
+CAMPAIGN_EVENTS = ("campaign-open", "campaign-pause", "campaign-resume", "campaign-close")
 GROUP_CANCELLED, GROUP_STOPPED, GROUP_WAITING = "취소", "멈춤", "기다림"
 GROUP_PASSED, GROUP_FAILED, GROUP_ACTIVE = "통과", "실패", "진행"
 
@@ -303,15 +304,21 @@ def execute(cmd: str, cwd: Path, timeout: float, log_path: Path, env: dict[str, 
 
 # --- campaign state -------------------------------------------------------------
 
-def pm_prefix(base: Path) -> str:
-    """The command prefix to print in guidance, with --campaigns when it is not the default."""
+def pm_prefix(base: Path, instance: str | None = None) -> str:
+    """The command prefix to print in guidance, with --campaigns and --instance when needed."""
     if base == (REPO / "campaigns").resolve():
-        return PM
-    try:
-        shown = base.relative_to(REPO.resolve()).as_posix()
-    except ValueError:
-        shown = str(base)
-    return f"{PM} --campaigns {shown}"
+        prefix = PM
+    else:
+        try:
+            shown = base.relative_to(REPO.resolve()).as_posix()
+        except ValueError:
+            shown = str(base)
+        prefix = f"{PM} --campaigns {shown}"
+    if instance:
+        import pm_multi
+        if len(pm_multi.active_instances(base)) > 1:
+            return f"{prefix} --instance {instance}"
+    return prefix
 
 
 def read_events(path: Path) -> list[dict]:
@@ -329,12 +336,12 @@ def read_events(path: Path) -> list[dict]:
 
 
 def campaign_state(events: list[dict]) -> str | None:
-    """"open" or "paused" by the last campaign-level event, or None before the campaign is opened."""
+    """"open", "paused" or "closed" by the last campaign-level event, or None before the campaign is opened."""
     state = None
     for event in events:
         name = event.get("event")
         if name in CAMPAIGN_EVENTS:
-            state = "paused" if name == "campaign-pause" else "open"
+            state = {"campaign-pause": "paused", "campaign-close": "closed"}.get(name, "open")
     return state
 
 
@@ -347,18 +354,11 @@ def paused_instances(base: Path) -> list[str]:
 
 
 class Campaign:
-    def __init__(self, base: Path, executor: str):
+    def __init__(self, base: Path, executor: str, instance: str | None = None):
+        import pm_multi
         self.base = base
         self.executor = executor
-        active = base / "ACTIVE"
-        if not active.is_file():
-            paused = paused_instances(base)
-            hint = (f"; paused: {', '.join(paused)} (resume one: {pm_prefix(base)} resume <name> --reason <why>)"
-                    if paused else "")
-            raise Usage(f"{active}: no active campaign{hint}")
-        name = active.read_text(encoding="utf-8").strip()
-        if not name or not NAME.match(name):
-            raise Usage(f"{active}: not an instance name")
+        name = pm_multi.resolve_instance(base, instance)
         self.dir = base / name
         if not self.dir.is_dir():
             raise Usage(f"{self.dir}: instance folder missing")
@@ -384,7 +384,7 @@ class Campaign:
 
     @property
     def pm(self) -> str:
-        return pm_prefix(self.base)
+        return pm_prefix(self.base, self.dir.name)
 
     def save_decl(self) -> None:
         write_json(self.dir / "campaign.json", self.decl)
@@ -675,7 +675,8 @@ def run_check(camp: Campaign, check: dict, root: Path, scope: str, plan: dict,
     cwd = root / str(check.get("cwd", "."))
     timeout = check.get("timeout_s") or camp.budget("check_timeout_s")
     temp = camp.dir / "logs" / f".{check['id']}-{os.getpid()}-{time.monotonic_ns()}.tmp"
-    done = execute(check["cmd"], cwd, timeout, temp)
+    run_env = {"PM_INSTANCE": camp.dir.name, "PM_CAMPAIGNS_DIR": str(camp.base)}
+    done = execute(check["cmd"], cwd, timeout, temp, env=run_env)
     if done["error"]:
         result = "ERROR"
     else:
@@ -838,9 +839,19 @@ def run_record(camp: Campaign, names: list[str]) -> dict:
 # --- commands: open, pause, resume, phases --------------------------------------
 
 def cmd_open(camp: Campaign, args) -> dict:
-    with camp.lock():
+    import pm_multi
+    bind_harness = getattr(args, "harness", None)
+    bind_session_id = getattr(args, "session", None)
+    bind_pid = getattr(args, "pid", None)
+    if bind_session_id and not bind_harness:
+        raise Usage("open --session requires --harness")
+    resolved_session = pm_multi.session_from_env(bind_harness, bind_session_id) if bind_harness else None
+    with pm_multi.root_lock(camp.base), camp.lock():
         if any(e.get("event") == "campaign-open" for e in camp.events()):
             raise Refused("already-open")
+        pm_multi.check_target_exclusivity(camp.base, camp.dir.name, camp.decl)
+        if bind_harness and resolved_session:
+            pm_multi.validate_session_bind(camp.base, camp.dir.name, bind_harness, resolved_session)
         groups = [g["group"] for g in camp.decl["groups"]]
         ids = [c["id"] for c in camp.decl["checks"]]
         if "type_enforced" in camp.decl and not isinstance(camp.decl["type_enforced"], bool):
@@ -882,54 +893,96 @@ def cmd_open(camp: Campaign, args) -> dict:
         for folder in ("gates", "receipts", "logs"):
             (camp.dir / folder).mkdir(exist_ok=True)
         camp.save_monitor(camp.monitor())
+        pm_multi.add_active(camp.base, camp.dir.name)
         camp.emit("campaign-open", cells=[{"cell": c["cell"], "group": c["group"]} for c in camp.cells()],
                   groups=groups, briefing=briefing, briefing_source=source)
-        return {"ok": True, "campaign": camp.decl.get("id"), "briefing": briefing, "briefing_source": source}
+        binding = None
+        if bind_harness and resolved_session:
+            binding, _ = pm_multi.bind_session(
+                camp.base, camp.dir.name, bind_harness, resolved_session,
+                pid=bind_pid, sync_watch=True, executor=camp.executor, camp=camp, camp_locked=True,
+            )
+        result = {"ok": True, "campaign": camp.decl.get("id"), "briefing": briefing, "briefing_source": source}
+        if binding is not None:
+            result["binding"] = binding
+        return result
+
+
+def cmd_close(camp: Campaign, args) -> dict:
+    """Close the campaign: stop any watcher worker, emit campaign-close, unbind session, remove from ACTIVE."""
+    import pm_multi
+    import pm_watch
+    reason = args.reason.strip() if isinstance(args.reason, str) and args.reason.strip() else None
+    with pm_multi.root_lock(camp.base), camp.lock():
+        events = camp.events()
+        if not any(e.get("event") == "campaign-open" for e in events):
+            raise Refused("not-open")
+        final = camp.gate(FINAL)
+        if final.get("state") != "passed" and not reason:
+            raise Refused("final-not-passed", state=final.get("state"),
+                          hint="run final run first, or close anyway with --reason <why>")
+        groups = [g["group"] for g in camp.decl["groups"]] + [FINAL]
+        running = [name for name in groups if running_elsewhere(camp.gate(name))]
+        if running:
+            raise Refused("gate-running", groups=running, hint="close after the run ends")
+        state = campaign_state(events)
+        pm_watch.on_pause(camp)
+        if state != "closed":
+            camp.emit("campaign-close", **({"reason": reason} if reason else {}))
+        pm_multi.remove_active(camp.base, camp.dir.name)
+        pm_multi.unbind_session(camp.base, camp.dir.name)
+        result = {"ok": True, "closed": camp.dir.name}
+        if state == "closed":
+            result["note"] = "the campaign was already closed; only ACTIVE was cleared"
+        return result
 
 
 def cmd_pause(camp: Campaign, args) -> dict:
-    """Step the campaign aside without closing it: write campaign-pause, then clear ACTIVE."""
+    """Step the campaign aside without closing it: write campaign-pause, then remove this instance from ACTIVE."""
+    import pm_multi
+    import pm_watch
     if not args.reason.strip():
         raise Usage("pause needs a --reason")
-    with camp.lock():
+    with pm_multi.root_lock(camp.base), camp.lock():
         state = campaign_state(camp.events())
         if state is None:
             raise Refused("not-open")
+        if state == "closed":
+            raise Refused("already-closed")
         groups = [g["group"] for g in camp.decl["groups"]] + [FINAL]
         running = [name for name in groups if running_elsewhere(camp.gate(name))]
         if running:
             raise Refused("gate-running", groups=running, hint="pause after the run ends")
         name = camp.dir.name
-        result = {"ok": True, "paused": name, "resume": f"{camp.pm} resume {name} --reason <why>"}
-        import pm_watch
+        result = {"ok": True, "paused": name, "resume": f"{pm_prefix(camp.base)} resume {name} --reason <why>"}
         pm_watch.on_pause(camp)
         if state == "open":
             camp.emit("campaign-pause", reason=args.reason)
         else:                               # a pause that stopped after its event only needs ACTIVE cleared
             result["note"] = "the campaign was already paused; only ACTIVE was cleared"
-        (camp.base / "ACTIVE").unlink(missing_ok=True)
+        pm_multi.remove_active(camp.base, name)
+        pm_multi.unbind_session(camp.base, name)
         return result
 
 
 def cmd_resume(base: Path, executor: str, args) -> dict:
-    """Make a paused campaign active again: write ACTIVE, then campaign-resume, then reset the stall counters."""
+    """Make a paused campaign active again: check target exclusivity, add to ACTIVE, write campaign-resume."""
+    import pm_multi
+    import pm_watch
     name = args.instance
     if not NAME.match(name):
         raise Usage(f"not an instance name: {name!r}")
     if not args.reason.strip():
         raise Usage("resume needs a --reason")
-    if not (base / name / "campaign.json").is_file():
+    decl_path = base / name / "campaign.json"
+    if not decl_path.is_file():
         raise Usage(f"{base / name}: not a campaign instance")
-    active = base / "ACTIVE"
-    current = active.read_text(encoding="utf-8").strip() if active.is_file() else ""
-    if current and current != name:
-        raise Refused("another-campaign-active", campaign=current,
-                      hint=f"pause it first: {pm_prefix(base)} pause --reason <why>")
-    wrote, reached = not current, False
-    if wrote:
-        active.write_text(name + "\n", encoding="utf-8")
-    try:
-        camp = Campaign(base, executor)
+    with pm_multi.root_lock(base):
+        decl = read_json(decl_path)
+        if not isinstance(decl, dict):
+            raise Usage(f"{decl_path}: must be a JSON object")
+        pm_multi.check_target_exclusivity(base, name, decl)
+        camp = Campaign(base, executor, instance=name)
         with camp.lock():
             events = camp.events()
             state = campaign_state(events)
@@ -937,18 +990,14 @@ def cmd_resume(base: Path, executor: str, args) -> dict:
                 raise Refused("not-paused", state=state)
             paused_at = parse_time(next(e for e in reversed(events) if e.get("event") == "campaign-pause").get("utc"))
             seconds = round((now() - paused_at).total_seconds(), 3) if paused_at else None
-            reached = True                  # from here on ACTIVE stays: the resume goes on from its event
+            pm_multi.add_active(base, name)
             try:
                 camp.emit("campaign-resume", reason=args.reason, paused_seconds=seconds)
             except OSError as exc:
                 raise Usage(f"resume stopped before writing its event ({type(exc).__name__}: {exc}); "
                             f"run the same resume again to write its event") from exc
             reset_monitor(camp)
-            import pm_watch
             pm_watch.on_resume(camp)
-    finally:
-        if wrote and not reached:           # nothing else changed; leave ACTIVE as it was
-            active.unlink(missing_ok=True)
     return {"ok": True, "resumed": name, "paused_seconds": seconds, "next": f"{camp.pm} status"}
 
 
@@ -1162,7 +1211,8 @@ def cmd_phase_close(camp: Campaign, args) -> dict:
         (camp.dir / "logs").mkdir(exist_ok=True)
         (camp.dir / log).write_text("", encoding="utf-8")
         attempt = data["attempt"]
-    done = execute(proof["check"], camp.root, camp.budget("check_timeout_s"), camp.dir / log)
+    run_env = {"PM_INSTANCE": camp.dir.name, "PM_CAMPAIGNS_DIR": str(camp.base)}
+    done = execute(proof["check"], camp.root, camp.budget("check_timeout_s"), camp.dir / log, env=run_env)
     ok = done["error"] is None and done["exit_code"] == 0 and proof["expect"] in done["output"]
     with camp.lock():
         data = camp.phase(args.cell, args.phase)
@@ -3444,11 +3494,20 @@ def build_status(camp: Campaign) -> dict:
     final = camp.gate(FINAL)
     final_stale = stale_checks(camp, final) if final["state"] == "passed" else []
     monitor = camp.monitor()
+    import pm_multi
     import pm_watch
     watch = {"watch": pm_watch.status_block(camp)} if pm_watch.watched(camp) else {}
+    sessions = pm_multi.read_sessions(camp.base)
+    binding = sessions["bindings"].get(camp.dir.name)
+    selected = pm_multi.campaign_allowed_skills(camp.base, camp.dir.name)
     return {
         **watch,
         "ok": True, "campaign": camp.decl.get("id"), "instance": str(camp.dir), "target": str(camp.root),
+        "active": camp.dir.name in pm_multi.active_instances(camp.base),
+        "session_binding": binding,
+        "handover": binding.get("handover") if isinstance(binding, dict) else None,
+        "resources": pm_multi.campaign_resources(camp.base, camp.dir.name),
+        "selected_skills": selected,
         "cells": cells, "groups": groups,
         "final": {"state": final["state"], "stale": "STALE" if final_stale else None, "stale_checks": final_stale},
         "stale": stale_all,
@@ -3491,6 +3550,25 @@ def build_metrics(camp: Campaign) -> dict:
 
 def cmd_status(camp: Campaign, args) -> dict:
     return build_status(camp)
+
+
+def cmd_status_all(base: Path, executor: str) -> dict:
+    import pm_multi
+    names = pm_multi.active_instances(base)
+    campaigns = {}
+    for name in names:
+        camp = Campaign(base, executor, instance=name)
+        campaigns[name] = build_status(camp)
+    sessions = pm_multi.read_sessions(base)
+    return {
+        "ok": True,
+        "active": names,
+        "paused": paused_instances(base),
+        "campaigns": campaigns,
+        "sessions": sessions["bindings"],
+        "resources": pm_multi.list_resources(base),
+        "unacked_coord": [d for d in pm_multi.read_coord_decisions(base) if not d.get("acks")],
+    }
 
 
 def cmd_metrics(camp: Campaign, args) -> dict:
@@ -3625,14 +3703,26 @@ def phase_overdue(started: str | None, moment: str, budget_seconds: float, spans
 
 def hook_decision(camp: Campaign, payload: dict, harness: str = "claude") -> dict | None:
     """Return {'mode': 'guide'|'block', 'text': ...} to keep the agent going, or None to let it stop."""
+    if campaign_state(camp.events()) != "open":
+        return None
     if harness == "agy":
         term = str(payload.get("terminationReason") or "").strip()
         if term and term != "NO_TOOL_CALL":
             return None
+    import pm_multi
     import pm_watch
     if pm_watch.subagent_call(payload, harness):
         return None          # a subagent ending is not the chat stopping
     session = str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+    notice = pm_multi.handover_notice(camp.base, camp.dir.name, harness, session)
+    if notice:
+        return {"mode": "block", "text": notice}
+    sessions = pm_multi.read_sessions(camp.base)
+    binding = sessions["bindings"].get(camp.dir.name)
+    if binding and (binding.get("harness"), binding.get("session")) == (harness, session):
+        handover = binding.get("handover")
+        if isinstance(handover, dict) and handover.get("status") == "yielded":
+            return None
     pm_watch.hook_seen(camp, "stop", harness, session)
     monitor = camp.monitor()
     if monitor["session"] and monitor["session"] != session:
@@ -3718,27 +3808,59 @@ def read_hook_payload() -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def record_hook_failure(base: Path, hook: str, exc: BaseException) -> None:
+def record_hook_failure(base: Path, hook: str, exc: BaseException, instance: str | None = None) -> None:
     """The hook fails open, but leaves the failure where the watcher's records are."""
     message = f"{type(exc).__name__}: {exc}"
     sys.stderr.write(f"[{TOOL}] {hook} error, not blocking: {message}\n")
     try:
+        import pm_multi
         import pm_watch
-        name = (base / "ACTIVE").read_text(encoding="utf-8").strip()
-        pm_watch.ledger(base / name, {"hook": hook, "error": message})
-    except OSError as write_exc:
+        target_name = instance
+        if not target_name:
+            names = pm_multi.active_instances(base)
+            target_name = names[0] if names else None
+        if target_name and (base / target_name).is_dir():
+            pm_watch.ledger(base / target_name, {"hook": hook, "error": message})
+    except (OSError, Usage) as write_exc:
         sys.stderr.write(f"[{TOOL}] {hook} failure could not be recorded: {write_exc}\n")
+
+
+def _route_hook_instance(base: Path, harness: str, payload: dict) -> tuple[str | None, bool]:
+    """Resolve (instance, fenced) for stop-hook and post-tool-hook across multi-line ACTIVE."""
+    import pm_multi
+    actives = pm_multi.active_instances(base)
+    if not actives:
+        return None, False
+    camp_id, _binding, fence = pm_multi.resolve_session_campaign(base, harness, payload)
+    if fence is not None:
+        return None, True
+    if camp_id is not None:
+        return camp_id, False
+    if len(actives) == 1:
+        sessions = pm_multi.read_sessions(base)
+        only = actives[0]
+        existing = sessions["bindings"].get(only)
+        session = str(payload.get("session_id") or payload.get("conversationId") or "").strip()
+        if existing and (existing.get("harness"), existing.get("session")) != (harness, session):
+            return None, False
+        return only, False
+    return None, False
 
 
 def stop_hook(base: Path, harness: str, executor: str) -> None:
     """Never exits non-zero: exit code 2 would be read by the harness as a block."""
+    routed: str | None = None
     try:
         payload = read_hook_payload()
         if os.environ.get("PM_WORKER"):         # a resume worker never takes over the main session's binding
             _emit_hook_noop(harness)
             return
         try:
-            camp = Campaign(base, executor)                            # rule 1
+            routed, fenced = _route_hook_instance(base, harness, payload)
+            if fenced or routed is None:
+                _emit_hook_noop(harness)
+                return
+            camp = Campaign(base, executor, instance=routed)           # rule 1
         except Usage:
             _emit_hook_noop(harness)
             return
@@ -3756,7 +3878,7 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
         sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     except BaseException as exc:  # noqa: BLE001 - the hook must not block on its own failure
-        record_hook_failure(base, "stop-hook", exc)
+        record_hook_failure(base, "stop-hook", exc, instance=routed)
         try:
             _emit_hook_noop(harness)
         except OSError as write_exc:
@@ -3764,12 +3886,26 @@ def stop_hook(base: Path, harness: str, executor: str) -> None:
 
 
 def post_tool_hook(base: Path, harness: str, executor: str) -> None:
-    """After a tool call: add a due briefing to the running turn. Never exits non-zero."""
+    """After a tool call: add a due briefing or handover notice to the running turn. Never exits non-zero."""
+    routed: str | None = None
     try:
         payload = read_hook_payload()
         if os.environ.get("PM_WORKER") or not (base / "ACTIVE").is_file():
             return
-        camp = Campaign(base, executor)
+        routed, fenced = _route_hook_instance(base, harness, payload)
+        if fenced:
+            out = {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUse",
+                    "additionalContext": f"[{TOOL}] session-fenced: 이 세션의 캠페인 소유권이 종료되었다. 작업을 중단한다.",
+                }
+            }
+            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            return
+        if routed is None:
+            return
+        camp = Campaign(base, executor, instance=routed)
         with camp.lock(wait=5):
             import pm_watch
             text = pm_watch.post_tool(camp, {**payload, "harness": harness})
@@ -3778,7 +3914,7 @@ def post_tool_hook(base: Path, harness: str, executor: str) -> None:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
     except BaseException as exc:          # fails open like the stop hook, and records why
-        record_hook_failure(base, "post-tool-hook", exc)
+        record_hook_failure(base, "post-tool-hook", exc, instance=routed)
 
 
 # --- init --------------------------------------------------------------------------
@@ -3792,7 +3928,7 @@ IGNORE_HINT = ("campaigns/*", "!campaigns/README.md", "!campaigns/_template/")
 
 
 def hook_snippet(harness: str) -> dict:
-    """The Stop hook entry for one harness, pointing at this skill folder."""
+    """The Stop, PostToolUse, and PreToolUse hook entries for one harness."""
     script = SKILL_DIR / "scripts" / "pm.py"
     if harness == "agy":
         try:
@@ -3800,17 +3936,35 @@ def hook_snippet(harness: str) -> dict:
             rel = Path(os.path.relpath(script, REPO / ".agents")).as_posix()
         except ValueError:
             rel = str(script)
-        command = f"python3 -B {rel} stop-hook --harness agy"
-        return {TOOL: {"Stop": [{"type": "command", "command": command, "timeout": 30}]}}
+        stop_cmd = f"python3 -B {rel} stop-hook --harness agy"
+        pre_cmd = f"python3 -B {rel} pre-tool-hook --harness agy"
+        return {
+            TOOL: {
+                "Stop": [{"type": "command", "command": stop_cmd, "timeout": 30}],
+                "PreToolUse": [
+                    {
+                        "matcher": "*",
+                        "hooks": [{"type": "command", "command": pre_cmd, "timeout": 30}],
+                    }
+                ],
+            }
+        }
     try:
         rel = script.relative_to(REPO).as_posix()
     except ValueError:
         rel = str(script)
     program = f'python3 -B "${{CLAUDE_PROJECT_DIR}}/{rel}"' if harness == "claude" else f"python3 -B {rel}"
-    events = {"Stop": "stop-hook", "PostToolUse": "post-tool-hook"}
-    return {"hooks": {event: [{"hooks": [{"type": "command", "command": f"{program} {name} --harness {harness}",
-                                          "timeout": 30}]}]
-                      for event, name in events.items()}}
+    return {
+        "hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": f"{program} stop-hook --harness {harness}",
+                                 "timeout": 30}]}],
+            "PostToolUse": [{"hooks": [{"type": "command", "command": f"{program} post-tool-hook --harness {harness}",
+                                        "timeout": 30}]}],
+            "PreToolUse": [{"matcher": "*",
+                            "hooks": [{"type": "command", "command": f"{program} pre-tool-hook --harness {harness}",
+                                       "timeout": 30}]}],
+        }
+    }
 
 
 def cmd_init(base: Path, args: argparse.Namespace) -> dict:
@@ -3852,11 +4006,16 @@ def cmd_init(base: Path, args: argparse.Namespace) -> dict:
         else:
             state = "exists-not-modified"
         entry = {"harness": harness, "file": HOOK_FILES[harness].as_posix(), "state": state}
+        content = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
         if harness != "agy":
-            found = path.is_file() and f"post-tool-hook --harness {harness}" in path.read_text(encoding="utf-8")
+            found = f"post-tool-hook --harness {harness}" in content
             entry["post_tool"] = ("present" if found else "missing") if state in ("present", "exists-not-modified") \
                 else state
-        entry["snippet"] = snippet if state == "exists-not-modified" or entry.get("post_tool") == "missing" else None
+        pre_found = f"pre-tool-hook --harness {harness}" in content
+        entry["pre_tool"] = ("present" if pre_found else "missing") if state in ("present", "exists-not-modified") \
+            else state
+        missing_extra = entry.get("post_tool") == "missing" or entry.get("pre_tool") == "missing"
+        entry["snippet"] = snippet if state == "exists-not-modified" or missing_extra else None
         hooks.append(entry)
     manual = [h["file"] for h in hooks if h["snippet"]]
     next_steps = []
@@ -3879,6 +4038,8 @@ def build_parser() -> argparse.ArgumentParser:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--campaigns", type=Path, default=None,
                         help="campaigns directory (default: PM_CAMPAIGNS_DIR or <repo>/campaigns)")
+    parser.add_argument("--instance", default=None,
+                        help="campaign instance name (default: PM_INSTANCE or single-line ACTIVE)")
     parser.add_argument("--executor", default=None, help="who runs this (default: PM_EXECUTOR or unknown)")
     top = parser.add_subparsers(dest="command", required=True)
 
@@ -3897,7 +4058,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     leaf(top, "open", cmd_open, arg("--briefing-on-phase", choices=("true", "false"), default=None),
          arg("--briefing-every-hours", type=float, default=None),
-         arg("--briefing-every-minutes", type=float, default=None))
+         arg("--briefing-every-minutes", type=float, default=None),
+         arg("--harness", choices=("claude", "codex", "agy"), default=None),
+         arg("--session", default=None),
+         arg("--pid", type=int, default=None))
+    leaf(top, "close", cmd_close, arg("--reason", default=None))
     leaf(branch("briefing"), "set", cmd_briefing_set, arg("--every-minutes", type=float, default=None),
          arg("--on-phase", choices=("true", "false"), default=None), arg("--ref", required=True))
     leaf(branch("policy"), "set", cmd_policy_set, arg("--cell-changes", choices=("ask", "auto"), default=None),
@@ -3910,7 +4075,7 @@ def build_parser() -> argparse.ArgumentParser:
     leaf(approval, "revoke", cmd_approval_revoke, arg("id"), arg("--reason", required=True))
     leaf(top, "pause", cmd_pause, arg("--reason", required=True))
     leaf(top, "resume", None, arg("instance"), arg("--reason", required=True))
-    leaf(top, "status", cmd_status)
+    leaf(top, "status", cmd_status, arg("--all", action="store_true", dest="all_campaigns"))
     leaf(top, "metrics", cmd_metrics)
     leaf(top, "brief", cmd_brief, arg("--done", default=None))
     leaf(top, "event", cmd_event, arg("json"))
@@ -3967,15 +4132,19 @@ def build_parser() -> argparse.ArgumentParser:
          arg("--harness-commit", default=None), arg("--manifest", default=None),
          arg("--manifest-root", default=None))
     leaf(top, "stop-hook", None, arg("--harness", choices=("claude", "codex", "agy"), required=True))
-    leaf(top, "post-tool-hook", None, arg("--harness", choices=("claude", "codex"), required=True))
+    leaf(top, "post-tool-hook", None, arg("--harness", choices=("claude", "codex", "agy"), required=True))
+    leaf(top, "pre-tool-hook", None, arg("--harness", choices=("claude", "codex", "agy"), required=True))
     leaf(top, "init", None, arg("--harness", choices=("claude", "codex", "agy", "both", "all"), default="both"),
          arg("--apply", action="store_true"))
+    import pm_multi
+    pm_multi.add_commands(branch, leaf, arg)
     import pm_watch
     pm_watch.add_commands(branch, leaf, arg)
     return parser
 
 
-HOOK_COMMANDS = {"stop-hook", "post-tool-hook"}
+HOOK_COMMANDS = {"stop-hook", "post-tool-hook", "pre-tool-hook"}
+READ_ONLY_COMMANDS = {"status", "metrics", "history"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -4001,6 +4170,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "post-tool-hook":
         post_tool_hook(base, args.harness, executor)
         return 0
+    if args.command == "pre-tool-hook":
+        import pm_multi
+        pm_multi.pre_tool_hook(base, args.harness, executor)
+        return 0
     if args.command == "init":
         try:
             result, code = cmd_init(base, args), 0
@@ -4009,14 +4182,24 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({k: v for k, v in result.items() if v is not None}, ensure_ascii=False, indent=2))
         return code
     try:
-        # resume and the timer's commands run while ACTIVE may be empty, so they build their campaign themselves
+        import pm_multi
         if args.command == "resume":
             result = cmd_resume(base, executor, args)
+        elif args.command == "status" and getattr(args, "all_campaigns", False):
+            result = cmd_status_all(base, executor)
+        elif args.command in ("session", "resource", "coord"):
+            result = args.handler(base, executor, args)
         elif args.command == "watch" and args.action in ("tick", "alert"):
             import pm_watch
             result = pm_watch.scheduled(base, executor, args)
+        elif args.command == "watch" and args.action == "overview":
+            import pm_watch
+            result = pm_watch.cmd_overview(base, executor, args)
         else:
-            result = args.handler(Campaign(base, executor), args)
+            camp = Campaign(base, executor, instance=args.instance)
+            if args.command not in READ_ONLY_COMMANDS and not (args.command == "watch" and args.action == "doctor"):
+                pm_multi.check_session_fence(base, camp.dir.name)
+            result = args.handler(camp, args)
         code = 0
     except Refused as exc:
         result, code = exc.payload, 1

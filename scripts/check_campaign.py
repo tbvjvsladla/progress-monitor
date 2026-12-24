@@ -915,14 +915,195 @@ def negative_control(template_dir: Path) -> tuple[dict, list[str]]:
     return report, problems
 
 
+def _valid_iso_tz(value: object) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return moment.tzinfo is not None
+
+
+def check_cross(base: Path) -> tuple[list[str], list[dict]]:
+    """Read-only cross-campaign check: ACTIVE, target exclusivity, _sessions.json, _resources, _coord."""
+    findings: list[dict] = []
+
+    def add(rule: str, rel: str, message: str) -> None:
+        findings.append({"rule": rule, "path": rel, "message": message})
+
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import pm_multi
+
+    actives: list[str] = []
+    seen_active: set[str] = set()
+    active_file = base / "ACTIVE"
+    if active_file.is_file():
+        for number, raw in enumerate(active_file.read_text(encoding="utf-8").splitlines(), 1):
+            name = raw.strip()
+            if not name:
+                continue
+            if not NAME.match(name):
+                add("active-invalid", f"ACTIVE:{number}", f"invalid instance name: {name!r}")
+                continue
+            if name in seen_active:
+                add("active-duplicate", f"ACTIVE:{number}", f"duplicate active instance: {name!r}")
+                continue
+            seen_active.add(name)
+            actives.append(name)
+            inst_dir = base / name
+            if not (inst_dir / "campaign.json").is_file():
+                add("active-missing", f"ACTIVE:{number}", f"active instance missing campaign.json: {name!r}")
+
+    target_owners: dict[str, list[str]] = {}
+    for name in actives:
+        decl_path = base / name / "campaign.json"
+        if not decl_path.is_file():
+            continue
+        try:
+            decl = load_json(decl_path)
+        except Unreadable as exc:
+            add("active-unreadable", f"{name}/campaign.json", str(exc))
+            continue
+        if not isinstance(decl, dict):
+            add("active-unreadable", f"{name}/campaign.json", "campaign.json must be an object")
+            continue
+        for key in pm_multi.canonical_targets(base, decl):
+            target_owners.setdefault(key, []).append(name)
+    for target_key, owners in sorted(target_owners.items()):
+        if len(owners) > 1:
+            add("target-overlap", "ACTIVE", f"target {target_key!r} is owned by multiple active campaigns: {owners}")
+
+    sessions_path = base / "_sessions.json"
+    if sessions_path.is_file():
+        try:
+            sdata = load_json(sessions_path)
+        except Unreadable as exc:
+            add("session-invalid", "_sessions.json", str(exc))
+            sdata = None
+        if isinstance(sdata, dict):
+            if sdata.get("schema_version") != 1 or not isinstance(sdata.get("bindings"), dict):
+                add("session-invalid", "_sessions.json", "expected schema_version 1 and bindings object")
+            else:
+                pair_owners: dict[tuple[str, str], list[str]] = {}
+                bindings = sdata["bindings"]
+                for camp_key, rec in bindings.items():
+                    if not isinstance(rec, dict):
+                        add("session-invalid", "_sessions.json", f"binding for {camp_key!r} must be an object")
+                        continue
+                    if rec.get("campaign") != camp_key:
+                        add("session-invalid", "_sessions.json", f"binding key {camp_key!r} mismatches campaign field")
+                    harness = rec.get("harness")
+                    session = rec.get("session")
+                    token = rec.get("fencing_token")
+                    if harness not in ("claude", "codex", "agy") or blank(session):
+                        add("session-invalid", "_sessions.json", f"binding {camp_key!r} needs valid harness and session")
+                    if not isinstance(token, int) or isinstance(token, bool) or token < 1:
+                        add("session-invalid", "_sessions.json", f"binding {camp_key!r} needs positive integer fencing_token")
+                    if not (base / camp_key).is_dir():
+                        add("session-orphan", "_sessions.json", f"binding {camp_key!r} points to missing campaign folder")
+                    if isinstance(harness, str) and isinstance(session, str) and camp_key in seen_active:
+                        pair_owners.setdefault((harness, session), []).append(camp_key)
+                for (harness, session), owners in sorted(pair_owners.items()):
+                    if len(owners) > 1:
+                        add("session-duplicate", "_sessions.json",
+                            f"session {harness}:{session} is bound to multiple active campaigns: {owners}")
+                delegates = sdata.get("delegates", {})
+                if not isinstance(delegates, dict):
+                    add("delegate-invalid", "_sessions.json", "delegates must be an object")
+                else:
+                    for del_key, drec in delegates.items():
+                        if not isinstance(drec, dict):
+                            add("delegate-invalid", "_sessions.json", f"delegate {del_key!r} must be an object")
+                            continue
+                        dh, ds, dc = drec.get("harness"), drec.get("session"), drec.get("campaign")
+                        if dh not in ("claude", "codex", "agy") or blank(ds) or "*" in str(ds) or not NAME.match(str(ds)):
+                            add("delegate-invalid", "_sessions.json", f"delegate {del_key!r} has invalid harness or session")
+                        if del_key != f"{dh}:{ds}":
+                            add("delegate-invalid", "_sessions.json", f"delegate key {del_key!r} mismatches harness:session")
+                        if not isinstance(dc, str) or dc not in bindings:
+                            add("delegate-invalid", "_sessions.json", f"delegate {del_key!r} references unbound campaign {dc!r}")
+                        elif (dh, ds) in pair_owners and any(o != dc for o in pair_owners[(dh, ds)]):
+                            add("delegate-invalid", "_sessions.json",
+                                f"delegate {del_key!r} collides with active binding for another campaign")
+        elif sdata is not None:
+            add("session-invalid", "_sessions.json", "must be a JSON object")
+
+    res_dir = base / "_resources"
+    if res_dir.is_dir():
+        for lease_path in sorted(res_dir.glob("*.lease.json")):
+            rel = f"_resources/{lease_path.name}"
+            expected_res = lease_path.name[: -len(".lease.json")]
+            try:
+                ldata = load_json(lease_path)
+            except Unreadable as exc:
+                add("resource-invalid", rel, str(exc))
+                continue
+            if not isinstance(ldata, dict) or ldata.get("schema_version") != 1:
+                add("resource-invalid", rel, "expected schema_version 1 object")
+                continue
+            if ldata.get("resource") != expected_res or not NAME.match(expected_res):
+                add("resource-invalid", rel, f"resource field {ldata.get('resource')!r} mismatches filename")
+            holder = ldata.get("holder")
+            if holder is not None:
+                if not isinstance(holder, dict) or blank(holder.get("campaign")) or blank(holder.get("cell")):
+                    add("resource-invalid", rel, "holder must have campaign and cell")
+                elif not (base / str(holder["campaign"])).is_dir():
+                    add("resource-invalid", rel, f"holder campaign folder missing: {holder['campaign']!r}")
+                if not _valid_iso_tz(ldata.get("expires_utc")):
+                    add("resource-invalid", rel, "leased resource requires timezone-aware expires_utc")
+            queue = ldata.get("queue")
+            if not isinstance(queue, list):
+                add("resource-invalid", rel, "queue must be a list")
+            else:
+                for idx, waiter in enumerate(queue):
+                    if not isinstance(waiter, dict) or blank(waiter.get("campaign")) or blank(waiter.get("cell")):
+                        add("resource-invalid", rel, f"queue[{idx}] needs campaign and cell")
+                    elif not isinstance(waiter.get("priority", 0), int) or isinstance(waiter.get("priority", 0), bool):
+                        add("resource-invalid", rel, f"queue[{idx}] priority must be an integer")
+                    elif not _valid_iso_tz(waiter.get("requested_utc")):
+                        add("resource-invalid", rel, f"queue[{idx}] needs timezone-aware requested_utc")
+
+    coord_file = base / "_coord" / "decisions.jsonl"
+    if coord_file.is_file():
+        for number, raw in enumerate(coord_file.read_text(encoding="utf-8").splitlines(), 1):
+            if not raw.strip():
+                continue
+            try:
+                entry = json.loads(raw)
+            except json.JSONDecodeError:
+                add("coord-invalid", f"_coord/decisions.jsonl:{number}", "line is not JSON")
+                continue
+            if not isinstance(entry, dict) or blank(entry.get("id")) or not _valid_iso_tz(entry.get("utc")):
+                add("coord-invalid", f"_coord/decisions.jsonl:{number}", "entry needs id and timezone-aware utc")
+
+    return actives, findings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("path", nargs="?", type=Path, help="campaign folder (default: campaigns/_template)")
     parser.add_argument("--template", action="store_true", help="check the target as a template")
+    parser.add_argument("--cross", action="store_true", help="check cross-campaign invariants under campaigns/")
+    parser.add_argument("--campaigns", type=Path, default=None, help="campaigns directory for --cross")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root for relative pointer paths")
     parser.add_argument("--list-control", action="store_true", help="print the negative control outcome per rule")
     args = parser.parse_args()
     root = args.root.resolve()
+    if args.cross:
+        base = (args.campaigns or Path(os.environ.get("PM_CAMPAIGNS_DIR") or root / "campaigns")).resolve()
+        if not base.is_dir():
+            print(json.dumps({"status": "ERROR", "summary": "CROSS_LINT FAIL",
+                              "error": f"{base}: campaigns directory missing"}, ensure_ascii=False, indent=2))
+            return 2
+        actives, findings = check_cross(base)
+        summary = "CROSS_LINT FAIL" if findings else "CROSS_LINT OK"
+        print(json.dumps({"status": "FAIL" if findings else "PASS", "summary": summary, "mode": "cross",
+                          "campaigns": str(base), "active": actives, "findings": findings},
+                         ensure_ascii=False, indent=2))
+        return 1 if findings else 0
     template_dir = default_template()
     target = (args.path or template_dir).resolve()
     template = args.template or target in (template_dir, PACKAGE_TEMPLATE.resolve())

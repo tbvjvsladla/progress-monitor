@@ -901,10 +901,12 @@ class EvidenceTests(unittest.TestCase):
         checks = sb.no("watch", "doctor")["checks"]
         self.assertEqual((checks["stop_hook"]["state"], checks["delivery"]["state"]), ("ok", "ok"))
         sb.at(12)
+        sb.ok("session", "unbind")
         sb.ok("watch", "bind", "--harness", "codex", "--session", "other-session", "--pid", str(sb.window.pid))
         checks = sb.no("watch", "doctor")["checks"]
         self.assertEqual((checks["stop_hook"]["state"], checks["delivery"]["state"]), ("unproven", "unproven"))
         sb.at(20)
+        sb.ok("session", "unbind")
         sb.ok("watch", "bind", "--harness", "codex", "--session", SESSION, "--pid", str(sb.window.pid))
         self.assertEqual(sb.no("watch", "doctor")["checks"]["stop_hook"]["state"], "unproven")
 
@@ -943,7 +945,7 @@ class MessageTests(unittest.TestCase):
 
     def test_bind_and_pause_remove_the_outbox(self):
         for command in (("watch", "pause", "--reason", "x"), ("pause", "--reason", "x"),
-                        ("watch", "bind", "--harness", "claude", "--session", "s2", "--pid", "1")):
+                        ("watch", "bind", "--harness", "claude", "--session", SESSION, "--pid", "1")):
             with self.subTest(command=command[:2]):
                 sb = Watch(self)
                 self.listener(sb)
@@ -2082,6 +2084,68 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(out["briefing"]["every_minutes"], 10.0)
         sb.at(11)
         self.assertEqual(sb.ok("status")["briefing_due"], {"on_phase": False, "hours": False, "minutes": True})
+
+
+class MultiWatchTests(unittest.TestCase):
+    """Multi-campaign watch isolation: overview, per-instance tick/listen, bind guard, handover post-tool."""
+
+    def add_second(self, sb: Watch, name: str = "camp2") -> Path:
+        target2 = sb.tmp / f"target-{name}"
+        target2.mkdir(parents=True)
+        sb.git("init", "-q", ".", cwd=target2)
+        sb.commit("alpha/state.txt", "alpha-ok\n", "init", cwd=target2)
+        inst = sb.base / name
+        shutil.copytree(sb.inst, inst)
+        for sub in ("gates", "receipts", "logs"):
+            shutil.rmtree(inst / sub, ignore_errors=True)
+        for fname in ("monitor.json", "watch.json", "watch-outbox.json"):
+            (inst / fname).unlink(missing_ok=True)
+        (inst / "journey.jsonl").write_text("", encoding="utf-8")
+        decl = sb.read(inst / "campaign.json")
+        decl["id"] = name
+        decl["target"] = {"root": f"target-{name}", "env_probe": []}
+        sb.write(inst / "campaign.json", decl)
+        return inst
+
+    def test_watch_overview_multi_tick_bind_guard_and_handover_post_tool(self):
+        sb = Watch(self)
+        sb.bind()
+        self.add_second(sb, "camp2")
+        sb.ok("--instance", "camp2", "open")
+        w2 = sleeper(self)
+        sb.ok("--instance", "camp2", "watch", "bind", "--harness", "claude", "--session", "claude-2",
+              "--pid", str(w2.pid))
+
+        # watch bind refuses unverified overwrite and cross-campaign session reuse
+        self.assertEqual(
+            sb.no("--instance", "camp2", "watch", "bind", "--harness", "claude", "--session", "other")["refused"],
+            "campaign-already-bound",
+        )
+        self.assertEqual(
+            sb.no("--instance", "camp2", "watch", "bind", "--harness", "codex", "--session", SESSION)["refused"],
+            "session-already-bound",
+        )
+
+        # Independent ticks per instance
+        self.assertEqual(sb.ok("watch", "tick", "--instance", "camp")["ok"], True)
+        self.assertEqual(sb.ok("watch", "tick", "--instance", "camp2")["ok"], True)
+
+        # watch overview lists both active campaigns distinctly
+        ov = sb.ok("watch", "overview")
+        self.assertEqual(ov["active"], ["camp", "camp2"])
+        self.assertEqual({c["instance"]: c["session_binding"]["harness"] for c in ov["campaigns"]},
+                         {"camp": "codex", "camp2": "claude"})
+
+        # Handover request delivers immediate stop-and-yield notice via post-tool-hook and listen
+        sb.ok("session", "handover", "request", "--instance", "camp2",
+              "--harness", "agy", "--session", "agy-new", "--ref", "handover-ref")
+        code, pt = sb.pm("post-tool-hook", "--harness", "claude",
+                         stdin=json.dumps({"session_id": "claude-2", "tool_name": "Read"}))
+        self.assertEqual(code, 0)
+        self.assertIn("session yield", pt["hookSpecificOutput"]["additionalContext"])
+        heard = sb.ok("--instance", "camp2", "watch", "listen", "--timeout-s", "0")
+        self.assertEqual(heard["kind"], "handover-request")
+        self.assertIn("session yield", heard["message"])
 
 
 if __name__ == "__main__":
