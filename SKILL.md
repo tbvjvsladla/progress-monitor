@@ -3,7 +3,7 @@ name: progress-monitor
 description: "2계층 캠페인을 수행할 때 쓴다. 검증을 묶음의 gate에서만 한 번 돌리고(재사용·덮임·재실행 거절), 단계를 새 맥락의 수행자에게 넘기며, 정체를 알아채 우회하고 감시기로 브리핑·재개하며, 수행 중의 방향 조정과 사람에게 넘김을 기록한다. 캠페인이 없는 과업에는 쓰지 않는다."
 metadata:
   runtime: "Rust(cargo, 설치 때 빌드), Git"
-  version: "2.5.0"
+  version: "2.6.0"
 ---
 
 # 진행 감시 (progress-monitor)
@@ -33,21 +33,23 @@ metadata:
 12. **긴 대기는 `watch wait`로 등록하고 턴을 끝낸다.** `sleep`으로 기다리지 않는다.
 13. **재개 메시지를 받으면 먼저 `watch claim <번호>`를 부른다.** 거절되면 고치지 않는다.
 14. **하네스의 예약 기능(`/goal`, `/loop`, `/schedule`, 자동화 작업)과 직접 만든 감시 스크립트를 쓰지 않는다.** 완료와 정지가 모델의 자기 보고가 되고, 감시기가 둘이면 쓰는 주체가 둘이 된다.
+15. **1세션 1캠페인과 대상 저장소 배타성을 지킨다.** `campaigns/ACTIVE`는 여러 줄로 서로 다른 대상 저장소의 캠페인을 동시에 담는다. 같은 대상 저장소는 동시에 열 수 없다(`target-already-active`). 한 세션은 활성 캠페인 하나에만 바인딩하고, 다른 세션·하네스로 넘길 때는 자동 덮어쓰기를 금지하며 `session handover --ref`로 명시 이관한다.
+16. **공유 자원은 임대와 조율로 나눈다.** 여러 캠페인이 함께 쓰는 워커 에이전트·공용 도구는 `resource lease`로 임대하고, 충돌·양보는 `resource yield`·`coord add`로 남긴다. TTL이 만료돼도 보유자의 프로세스·유닛·원격 작업이 살아 있으면 자동 회수하지 않는다.
 
 ## 감시 켜기
 
 `open` 직후에 한다. 상태, 상한, 권한, 끄는 법은 [watch.md](references/watch.md)가 정본이다.
 
-1. 브리핑 주기(분)는 `open --briefing-every-minutes <분>`으로 준다.
-2. `watch bind --harness codex|claude|agy`로 브리핑을 받을 채팅을 묶는다. agy는 `--session <conversationId>`도 준다(Claude Code는 세션 안에서 부르면 환경 변수를 쓴다).
+1. 브리핑 주기(분)는 `open --briefing-every-minutes <분>`으로 준다. `open --harness claude|codex|agy --session <id>`를 함께 주면 연 직후 세션도 1:1로 묶는다.
+2. `watch bind --harness codex|claude|agy`로 브리핑을 받을 채팅을 묶는다. agy는 `--session <conversationId>`도 준다(Claude Code는 세션 안에서 부르면 환경 변수를 쓴다). `watch bind`는 `session bind`와 같은 1:1 원장(`campaigns/_sessions.json`)을 쓰므로 다른 세션에 이미 묶인 캠페인은 덮어쓰지 않고 거절한다.
 3. `watch install`로 만들 것을 보고 `watch install --apply`로 타이머를 만든다. 타이머는 `watch tick`을 불러 점검한다.
 4. Claude Code·agy는 `watch listen`을 백그라운드 명령으로 띄운다.
-5. `watch doctor`를 부른다. 첫 브리핑 뒤에 다시 부르고, `unproven`으로 남는 항목은 사용자에게 알린다.
+5. `watch doctor`를 부른다. 첫 브리핑 뒤에 다시 부르고, `unproven`으로 남는 항목은 사용자에게 알린다. 여러 활성 캠페인을 한 번에 보려면 `watch overview`를 부른다.
 
 ## 흐름
 
-1. **연다.** 인스턴스를 만들고 `ACTIVE`를 적는다(`campaigns/README.md`). 사용자에게 브리핑 설정 두 가지를 묻고 `open`을 부른 뒤 감시를 켠다([monitor.md](references/monitor.md)).
-2. **단계를 돌린다.** `status`의 "스스로 할 수 있는 일"을 위에서부터 한다. 단계마다 새 수행자에게 수행자 지시문을 넘긴다([monitor.md](references/monitor.md)).
+1. **연다.** 인스턴스를 만든다(`campaigns/README.md`). 사용자에게 브리핑 설정 두 가지를 묻고 `open`을 부른 뒤 감시를 켠다([monitor.md](references/monitor.md)). `open`은 대상 저장소 배타성을 검사하고 `ACTIVE`에 인스턴스 줄을 멱등 추가한다.
+2. **단계를 돌린다.** `status`의 "스스로 할 수 있는 일"을 위에서부터 한다. 단계마다 새 수행자에게 수행자 지시문을 넘긴다([monitor.md](references/monitor.md)). 활성 캠페인이 둘 이상이면 `--instance <이름>`(또는 `PM_INSTANCE`)을 준다.
 3. **gate를 돌린다.** 묶음의 구성원이 `change`를 모두 끝내면 `gate run`을 부른다. 실패하면 원인을 가려 그 cell을 `cell reopen`으로 다시 연다([gate.md](references/gate.md)).
 4. **검토는 필요할 때만 받는다.** 검토 표시가 있는 cell은 단계를 마친 뒤 새 맥락 검토를 한 번 받는다(`review record`).
    - clean이면 gate 통과와 함께 닫힌다. gate가 이미 통과해 있으면 `cell close`로 닫는다.
@@ -57,28 +59,38 @@ metadata:
    - 규칙의 정본은 `campaigns/README.md` 끝내는 규칙이다.
 5. **방향을 조정한다.** 일이 달라지면 `cell add`, `cell cancel`, `cell move`로 구성을 바꾼다. 후보가 둘 이상이면 실제로 실행해 비교한다([direction.md](references/direction.md)).
 6. **마지막 전체 검증을 돌린다.** 모든 묶음이 통과하거나 멈추거나 취소되면 `final run`을 부른다.
-7. **닫는다.** 결과를 과업의 checklist에 적는다. 멈춘 cell과 gate에서 확인되지 않은 검사는 그 상태 그대로 적는다. 감시를 켰으면 `ACTIVE`를 지우기 전에 `watch uninstall --apply`를 부른다.
+7. **닫는다.** 결과를 과업의 checklist에 적는다. 멈춘 cell과 gate에서 확인되지 않은 검사는 그 상태 그대로 적는다. 감시를 켰으면 닫기 전에 `watch uninstall --apply`를 부른 뒤 `close`로 캠페인을 닫아 `ACTIVE`에서 자기 줄만 지우고 세션 바인딩을 해제한다.
 
-세션을 이어받았으면 `status`를 먼저 부르고 `monitor reset`을 한 번 한다. 감시를 켠 캠페인은 새 세션에서 `watch bind`도 다시 한다. `status`가 활성 캠페인이 없다며 일시정지한 캠페인을 보이면, 사람이 재개를 정했을 때만 `resume`한다.
+세션을 다른 세션이나 다른 하네스로 이어받을 때는 `status`로 현황을 확인한 뒤 사용자 승인 근거(`--ref`)를 붙여 `session handover`로 소유권을 명시 이관한다(자동·묵시 인계 금지). 기존 세션이 살아 있으면 `session handover request`로 양보를 요청하고, 기존 세션이 `session yield`로 양보를 확정한 뒤 `session handover complete`로 이관한다. 이관 뒤 구 세션은 `fencing_token` 불일치(`session-fenced`)로 차단된다. 바인딩 없는 단일 캠페인에서 종료 훅 카운터만 비우려면 `monitor reset`을 쓴다. `status`가 활성 캠페인이 없다며 일시정지한 캠페인을 보이면, 사람이 재개를 정했을 때만 `resume`한다.
 
-**일시정지는 사람이 정한다.** 다른 캠페인을 먼저 해야 할 때 사용자의 결정으로 `pause`하고, 재개도 사용자의 결정으로 한다. 사유에 그 결정이 기록된 곳을 적는다. 일시정지한 동안의 시간은 단계 시간 예산에 세지 않는다. 일시정지한 캠페인을 닫으려면 먼저 재개한다.
+**일시정지는 사람이 정한다.** 다른 캠페인을 먼저 해야 할 때 사용자의 결정으로 `pause`하고, 재개도 사용자의 결정으로 한다. 사유에 그 결정이 기록된 곳을 적는다. `pause`는 `ACTIVE`에서 자기 줄만 지우고 세션 바인딩을 해제하므로 다른 대상 저장소의 병렬 캠페인에는 영향을 주지 않는다. 일시정지한 동안의 시간은 단계 시간 예산에 세지 않는다. 일시정지한 캠페인을 닫으려면 먼저 재개한다.
 
 ## 명령
 
-`<이 스킬의 경로>/target/release/pm [--campaigns <폴더>] [--executor <실행자>] <명령>`
+`<이 스킬의 경로>/target/release/pm [--campaigns <폴더>] [--instance <이름>] [--executor <실행자>] <명령>`
 
-프로젝트 루트에서 부른다. 프로젝트 루트는 스킬 폴더가 `<루트>/.claude/skills/`, `<루트>/.agents/skills/`, `<루트>/skills/` 중 하나에 있으면 그 `<루트>`이고, 그 밖이면 현재 폴더다(환경 변수 `PM_PROJECT_ROOT`가 우선한다). `--campaigns`의 기본값은 루트의 `campaigns/`다(환경 변수 `PM_CAMPAIGNS_DIR`). `--executor`에는 실제 실행자(하네스, 모델)를 적는다(환경 변수 `PM_EXECUTOR`). 출력은 JSON이다. 종료 코드는 성공 0, 검사 실패나 거절 1, 사용법 오류나 읽을 수 없는 입력 2다.
+프로젝트 루트에서 부른다. 프로젝트 루트는 스킬 폴더가 `<루트>/.claude/skills/`, `<루트>/.agents/skills/`, `<루트>/skills/` 중 하나에 있으면 그 `<루트>`이고, 그 밖이면 현재 폴더다(환경 변수 `PM_PROJECT_ROOT`가 우선한다). `--campaigns`의 기본값은 루트의 `campaigns/`다(환경 변수 `PM_CAMPAIGNS_DIR`). `--instance`(환경 변수 `PM_INSTANCE`)를 생략하면 `ACTIVE`가 정확히 1줄일 때 그 인스턴스를 고르고, 0줄이거나 2줄 이상이면 `--instance`를 요구한다(훅 명령, `status --all`, `watch overview`, `resume`, `session list`, `resource list`, `resource status`, `coord list`는 전역 동작). 실행기가 돌리는 `proof.check`와 검사 명령 환경에는 `PM_INSTANCE`와 `PM_CAMPAIGNS_DIR`가 자동 주입된다. `--executor`에는 실제 실행자(하네스, 모델)를 적는다(환경 변수 `PM_EXECUTOR`). 출력은 JSON이다. 종료 코드는 성공 0, 검사 실패나 거절 1, 사용법 오류나 읽을 수 없는 입력 2다.
 
 | 명령 | 하는 일 |
 |---|---|
-| `open [--briefing-on-phase true\|false] [--briefing-every-minutes <분>] [--briefing-every-hours <수>]` | 선언을 확인하고 캠페인을 연다. 분 값이 시간 값보다 우선한다 |
+| `open [--briefing-on-phase true\|false] [--briefing-every-minutes <분>] [--briefing-every-hours <수>] [--harness claude\|codex\|agy] [--session <id>] [--pid <번호>]` | 선언과 대상 저장소 배타성을 확인하고 캠페인을 열어 `ACTIVE`에 추가한다. `--harness`를 주면 세션도 1:1 바인딩한다. 분 값이 시간 값보다 우선한다 |
+| `close [--reason <사유>]` | 캠페인을 닫는다. 감시 작업자를 멈추고 `campaign-close`를 남기며 `ACTIVE`에서 자기 줄을 지우고 세션 바인딩을 해제한다. 마지막 전체 검증이 통과하지 않았으면 `--reason`이 필요하다 |
 | `briefing set [--every-minutes <분>] [--on-phase true\|false] --ref <근거>` | 연 캠페인의 브리핑 설정을 바꾼다 |
 | `policy set [--cell-changes ask\|auto] [--worker-permission <값>] --ref <근거>` | 사용자의 결정으로 cell 변경 방식과 작업자 권한을 정한다 |
 | `approval add --kinds <종류,...> --cell <cell> --ref <근거>`, `approval revoke <id> --reason <사유>` | 사용자의 사전승인을 기록하고 거둔다 |
-| `watch bind\|install\|uninstall\|doctor\|listen\|wait\|claim\|pause\|resume\|tick` | 감시기([watch.md](references/watch.md)) |
-| `pause --reason <사유>` | 닫지 않고 자리를 비운다. `campaign-pause` 사건을 남기고 `ACTIVE`를 지운다. gate나 마지막 전체 검증이 실행 중이면 거절한다 |
-| `resume <camp-id> --reason <사유>` | `ACTIVE`가 비었을 때(또는 도중에 멈춘 일시정지·재개로 이미 그 캠페인을 가리킬 때) 일시정지한 캠페인을 다시 활성으로 한다. `campaign-resume` 사건을 남기고 정체 카운터와 세션 묶음을 비운다. `ACTIVE`가 다른 캠페인을 가리키거나 그 캠페인이 일시정지가 아니면 거절한다 |
-| `status` | 상태, 스스로 할 수 있는 일, 기다리는 결정, `STALE`인 통과, 브리핑 때를 보인다 |
+| `watch bind\|install\|uninstall\|doctor\|listen\|wait\|claim\|pause\|resume\|tick\|overview` | 감시기와 다중 캠페인 통합 개요([watch.md](references/watch.md)) |
+| `session bind --harness claude\|codex\|agy [--session <id>] [--pid <번호>]`, `session unbind`, `session list` | 1세션 1캠페인 원장(`campaigns/_sessions.json`)에 세션을 묶거나 해제·조회한다(`--instance` 지원) |
+| `session bind-delegate --harness claude\|codex\|agy --session <id>` | 서브에이전트의 명시적 세션 ID를 부모 캠페인에 1:1 위임 등록한다(와일드카드 금지) |
+| `session yield --harness claude\|codex\|agy [--session <id>]` | 인계 요청을 받은 기존 세션이 작업을 멈추고 양보를 확정한다 |
+| `session handover [request\|complete] --harness claude\|codex\|agy [--session <id>] --ref <근거> [--mode auto\|dead\|live] [--pid <번호>]` | 사용자 승인 근거(`--ref`)로 교차 세션·하네스 소유권을 명시 이관하고 `fencing_token`을 올린다 |
+| `resource lease <자원> --cell <cell> [--ttl-seconds <초> \| --ttl-minutes <분>] [--pid <번호>] [--unit <유닛>] [--remote-ref <참조>] [--priority <정수>]` | 공유 자원을 임대한다. 점유 중이면 대기 큐에 올리고, 만료됐더라도 보유자가 살아 있으면 자동 회수하지 않는다 |
+| `resource heartbeat <자원> [--ttl-seconds <초> \| --ttl-minutes <분>]` | 보유 중인 공유 자원 임대의 만료 시각을 연장한다 |
+| `resource release <자원> [--reason <사유>] [--force-ref <근거>]`, `resource yield <자원> --to <camp-id> --reason <사유> [--ref <근거>]` | 자원을 반납(또는 승인 강제 회수)하거나 대상 캠페인에 명시 양보한다 |
+| `resource list`, `resource status [<자원>]` | 공유 자원의 보유자·만료·생존 여부·대기 큐를 조회한다 |
+| `coord add --to <camp\|all> --kind conflict\|yield\|preempt\|handover-request\|decision --text <글> [--ref <근거>]`, `coord ack <id>`, `coord list [--campaign <camp>] [--kind conflict\|yield\|preempt\|handover-request\|decision] [--unacked]` | 캠페인 간 조정 원장(`campaigns/_coord/decisions.jsonl`)에 결정을 추가·확인·조회한다 |
+| `pause --reason <사유>` | 닫지 않고 자리를 비운다. `campaign-pause` 사건을 남기고 `ACTIVE`에서 자기 줄만 지우며 세션 바인딩을 해제한다. gate나 마지막 전체 검증이 실행 중이면 거절한다 |
+| `resume <camp-id> --reason <사유>` | 대상 저장소 배타성을 확인한 뒤 일시정지한 캠페인을 `ACTIVE`에 다시 추가한다. `campaign-resume` 사건을 남기고 정체 카운터를 비운다. 그 캠페인이 일시정지가 아니거나 같은 대상 저장소가 활성이면 거절한다 |
+| `status [--all]` | 상태, 스스로 할 수 있는 일, 기다리는 결정, `STALE`인 통과, 세션·인계·공유 자원·선택 스킬·브리핑 때를 보인다. `--all`은 활성 캠페인 전체를 한 번에 보인다 |
 | `phase start\|close\|retry <cell> <phase>` | 단계를 시작한다, 증명 명령을 실행해 닫는다, 정체한 단계를 다시 시작한다. `phase close --attempt <번호>`는 그 시도일 때만 닫는다 |
 | `gate run <group> [--force <검사> --reason <사유>]` | 묶음의 검사와 `run.plan`을 가진 `verify` 셀을 규칙대로 돌린다 |
 | `gate reopen <group> --reason <사유>` | 통과한 gate를 다시 연다 |
@@ -106,15 +118,15 @@ metadata:
 | `brief [--done <경로>]` | 브리핑에 쓸 사실을 낸다 |
 | `metrics` | 검사 실행 수, 재사용·덮임 수와 비율, gate별 시간, 감시 지표(진척 없던 시간, 정체와 회복, 작업자 실행 수)를 낸다 |
 | `monitor reset` | 정체 카운터와 세션 묶음을 지운다 |
-| `stop-hook --harness claude\|codex\|agy`, `post-tool-hook --harness claude\|codex` | 하네스의 종료 훅과 도구 사용 후 훅에서 부른다([hooks.md](references/hooks.md)) |
-| `init [--harness claude\|codex\|agy\|both\|all] [--apply]` | 루트에 `campaigns/`(README·`_template`)와 훅 설정을 깐다(`both`는 Claude+Codex, `all`은 Antigravity CLI 포함 3종). 기본은 무엇을 만들지 보이기만 한다. 있는 파일은 고치지 않는다 |
+| `stop-hook --harness claude\|codex\|agy`, `post-tool-hook --harness claude\|codex\|agy`, `pre-tool-hook --harness claude\|codex\|agy` | 하네스의 종료 훅, 도구 사용 후 훅, 도구 사용 전 훅(`PreToolUse`: 펜싱·인계 대기·선택 스킬 및 MCP 런타임 격리)에서 부른다([hooks.md](references/hooks.md)) |
+| `init [--harness claude\|codex\|agy\|both\|all] [--apply]` | 루트에 `campaigns/`(README·`_template`)와 훅 설정(`Stop`, `PostToolUse`(Claude·Codex), `PreToolUse`(3종 모두))을 깐다(`both`는 Claude+Codex, `all`은 Antigravity CLI 포함 3종). 기본은 무엇을 만들지 보이기만 한다. 있는 파일은 고치지 않는다 |
 
 ## 설치
 
 1. 스킬 폴더 전체를 `.claude/skills/progress-monitor/`(Claude Code) 또는 `.agents/skills/progress-monitor/`(Codex·Antigravity CLI)에 둔다. 여러 하네스를 함께 쓰면 한쪽에 두고 다른 쪽은 디렉터리 심볼릭 링크로 잇는다.
 2. 스킬 폴더 안에서 `cargo build --release --locked`로 실행 파일을 빌드한다. 빌드하지 않으면 명령과 종료 훅이 실패한다.
 3. 루트에서 `<스킬 폴더>/target/release/pm init`으로 만들 것을 보고, `--apply`로 만든다(Antigravity CLI까지 함께 깔려면 `--harness all`).
-4. `<스킬 폴더>/target/release/check_campaign`으로 틀을 검사한다.
+4. `<스킬 폴더>/target/release/check_campaign`으로 틀을 검사하고, 다중 캠페인 교차 정합은 `<스킬 폴더>/target/release/check_campaign --cross`로 확인한다.
 
 ## 참조 문서
 
@@ -123,10 +135,10 @@ metadata:
 - [gate.md](references/gate.md): 검증 묶음, 영수증, 재사용과 덮임, 강제 재실행, 마지막 전체 검증, 상태와 전이.
 - [verify.md](references/verify.md): 셀 종류(`type`), 항목 단위 `verify plan`/`verify close`, 3단 코드 변동 판별, 오버레이 비교, 커버리지 sidecar, 색인·`history`·`receipts import`, `gate run` 연계.
 - [monitor.md](references/monitor.md): 단계 위임과 인계, 지시문 틀, 정체, 브리핑.
-- [watch.md](references/watch.md): 감시기의 상태, 메시지, 재개 사다리와 상한, 권한, 사전승인, 끄는 법, 한계.
+- [watch.md](references/watch.md): 감시기의 상태, 메시지, 재개 사다리와 상한, 다중 캠페인 관측(`watch overview`), 권한, 사전승인, 끄는 법, 한계.
 - [direction.md](references/direction.md): 방향 조정과 사람에게 넘김.
-- [hooks.md](references/hooks.md): 하네스별 종료 훅과 도구 사용 후 훅 설치(Claude Code, Codex, Antigravity CLI).
-- [contract.md](references/contract.md): 캠페인이 프로젝트 규칙에 기대하는 최소 계약(1계층 문서, 승인, 수용).
+- [hooks.md](references/hooks.md): 하네스별 종료 훅, 도구 사용 후 훅, 도구 사용 전 훅(`PreToolUse`) 설치와 세션 라우팅(Claude Code, Codex, Antigravity CLI).
+- [contract.md](references/contract.md): 캠페인이 프로젝트 규칙에 기대하는 최소 계약(1계층 문서, 승인, 수용, 다중 캠페인·자원·격리).
 - 루트의 `campaigns/README.md`: 파일의 구조와 형식(패키지 사본은 `assets/campaigns/README.md`).
 
 ## 한계

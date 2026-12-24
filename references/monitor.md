@@ -7,36 +7,38 @@
 1. 단계가 전환될 때 브리핑을 받을지. 기본값은 받음이다.
 2. 몇 분마다 브리핑을 받을지. 기본값은 없음이다.
 
-답을 `open`의 인자로 준다(`--briefing-on-phase true|false`, `--briefing-every-minutes <분>`. 시간 단위 `--briefing-every-hours <수>`도 받으며 분 값이 우선한다). 사용자가 답하지 않고 넘어가면 인자 없이 `open`을 부른다. 기본값이 쓰이고 그 사실이 사건에 남는다. 캠페인마다 다시 묻는다.
+답을 `open`의 인자로 준다(`--briefing-on-phase true|false`, `--briefing-every-minutes <분>`. 시간 단위 `--briefing-every-hours <수>`도 받으며 분 값이 우선한다). 사용자가 답하지 않고 넘어가면 인자 없이 `open`을 부른다. 기본값이 쓰이고 그 사실이 사건에 남는다. 캠페인마다 다시 묻는다. `open --instance <인스턴스> --harness claude|codex|agy [--session <id>]`를 함께 주면 대상 저장소 배타성을 확인해 `ACTIVE`에 줄을 추가하면서 현재 세션도 `campaigns/_sessions.json`에 1:1로 묶는다.
 
 ## 단계를 맡기는 법
 
 - 단계 하나는 새 맥락의 수행자 하나에게 맡긴다. 수행자는 호스트의 서브에이전트 기능이나 headless 워커다.
-- 넘기는 것은 주소다: 캠페인 폴더, cell 이름, 단계 이름. 수행자는 `campaign.json`, 그 cell의 `cell.md`, 단계 파일, 필요한 근거만 읽는다.
+- 넘기는 것은 주소다: 캠페인 폴더, 인스턴스 이름, cell 이름, 단계 이름. 수행자는 `campaign.json`, 그 cell의 `cell.md`, 단계 파일, 필요한 근거만 읽는다.
 - 메인은 아래 "수행자 지시문"에 자리만 채워 넘기고 다른 설명을 덧붙이지 않는다. 수행자가 알아야 할 것은 `cell.md`에 있어야 한다. 모자라면 `cell.md`를 고친다.
+- 선택 스킬 격리(`PreToolUse`)를 쓰는 프로젝트에서 Antigravity CLI 대화형 서브에이전트가 캠페인 허용 선택 스킬을 읽어야 하면, 부모가 `session bind-delegate --instance <인스턴스> --harness agy --session <자식 conversationId>`로 1:1 위임 등록하거나 해당 스킬 정본 원문을 지시문에 인라인 전달한다([hooks.md](hooks.md)).
 - 수행자는 몇 줄의 결과만 돌려준다. 메인은 수행자의 작업 내용을 자기 맥락으로 옮겨 적지 않는다.
 - 호스트가 맥락 비우기를 에이전트에게 허용하지 않으므로, **단계가 끝나면 그 맥락도 끝난다**는 것이 맥락을 비우는 방법이다. 다음 단계는 새 수행자가 파일에서 시작한다.
-- 메인은 단계 사이에 `status`만 읽고 다음 일을 정한다.
+- 메인은 단계 사이에 `status`만 읽고 다음 일을 정한다. 활성 캠페인이 둘 이상이면 `status --all`이나 `watch overview`로 전체를 확인하고, 개별 조작에는 `--instance <인스턴스>`를 붙인다. 실행기가 돌리는 `proof.check`와 검사 명령에는 `PM_INSTANCE`와 `PM_CAMPAIGNS_DIR`가 자동 주입된다.
 
 ### 수행자 지시문
 
-자리는 `<캠페인 폴더>`, `<cell>`, `<phase>`, `<실행자>` 넷이다. 그 밖의 글은 고치지 않는다.
+자리는 `<캠페인 폴더>`, `<인스턴스>`, `<cell>`, `<phase>`, `<실행자>` 다섯이다. 그 밖의 글은 고치지 않는다.
 
 ```text
 너는 캠페인의 단계 하나를 맡은 수행자다. 이 글이 네가 받는 지시의 전부다.
 
 - 캠페인 폴더: <캠페인 폴더>
+- 인스턴스: <인스턴스>
 - cell: <cell>
 - 단계: <phase>
 - 실행자 이름: <실행자>
 
 실행기는 프로젝트 루트에서 다음처럼 부른다. 아래에서 PM은 이 명령을 뜻한다.
 
-    <스킬 폴더>/target/release/pm --campaigns <캠페인 폴더> --executor <실행자>
+    <스킬 폴더>/target/release/pm --campaigns <캠페인 폴더> --instance <인스턴스> --executor <실행자>
 
 순서
 
-1. <캠페인 폴더>/ACTIVE가 가리키는 인스턴스의 campaign.json, cells/<cell>/cell.md, cells/<cell>/phases/<phase>.status.json을 읽는다. 더 필요한 근거만 골라 읽는다. 다른 cell의 폴더와 대화 기록은 읽지 않는다.
+1. <캠페인 폴더>/<인스턴스>/의 campaign.json, cells/<cell>/cell.md, cells/<cell>/phases/<phase>.status.json을 읽는다. 더 필요한 근거만 골라 읽는다. 다른 cell의 폴더와 대화 기록은 읽지 않는다.
 2. 단계가 pending이면 `PM phase start <cell> <phase>`를 부른다. running이면 그대로 이어서 한다.
 3. cell.md의 "목표"와 "남은 계획"대로 이 단계의 일을 한다. 대상 저장소는 campaign.json의 target.root다. "막다른 길"에 적힌 방법은 다시 시도하지 않는다.
 4. 대상 저장소를 고쳤으면 커밋한다. 커밋 메시지의 첫 줄은 [<cell>/<phase>]로 시작한다. 푸시하지 않는다.
@@ -89,8 +91,9 @@
 - gate·마지막 검증이 도는 중이면 막지 않는다. 감시를 켠 캠페인의 추가 예외와 놓아주는 규칙은 [hooks.md](hooks.md)에 있다.
 - 진행 중인 백그라운드 작업이 있으면(Claude Code `background_tasks`, Antigravity CLI `fullyIdle: false`) 막지 않고 세지 않는다. 시간 예산을 넘긴 단계가 있으면 그래도 막는다.
 - 단계의 시간 예산은 같은 cell이 사람의 결정을 기다린 구간과 캠페인이 일시정지한 구간(`campaign-pause`부터 `campaign-resume`까지)을 제외해 계산한다. 두 구간이 겹치면 한 번만 뺀다. 시작 시각과 시도 번호는 기존 기록을 사용한다.
-- 재개(`resume`)는 훅의 세션 묶음과 카운터를 `monitor reset`처럼 비운다. 재개한 세션이 처음 부른 훅에 묶인다.
-- 훅은 처음 부른 세션에 묶인다. 같은 저장소의 다른 세션은 막지 않는다. **세션을 바꿔 이어받을 때는 `monitor reset`을 한 번 한다.**
+- 재개(`resume`)는 훅의 세션 묶음과 카운터를 `monitor reset`처럼 비운다. 재개한 세션에서 `session bind` 또는 `watch bind`로 세션을 다시 묶는다.
+- 다중 캠페인 환경에서 종료 훅은 `campaigns/_sessions.json`을 보고 현재 세션에 바인딩된 캠페인 1개만 처리한다. 같은 저장소의 다른 세션이나 다른 캠페인에는 간섭하지 않는다.
+- **세션을 바꿔 이어받을 때는 `session handover --instance <인스턴스> --harness <새 하네스> --session <새 id> --ref <근거>`로 명시 이관한다.** 기존 세션이 살아 있으면 `session handover request`가 대기 상태를 기록하고 구 세션의 `stop-hook`·`post-tool-hook`·`pre-tool-hook`에 즉시 중단·양보(`session yield`) 지시를 전달한다. 구 세션이 `session yield`로 양보를 확정하고 진행 중 gate·작업자·대기가 모두 끝나면 `session handover complete`가 `fencing_token`을 올려 이관한다. 이관 뒤 구 세션의 쓰기 명령과 도구 호출은 `session-fenced`로 차단된다. 바인딩 없는 단일 캠페인의 카운터 초기화에만 `monitor reset`을 쓴다.
 - 멈춘 cell은 사용자의 승인이 있어야 다시 연다(`cell resume --ref`).
 
 ### 한계
@@ -111,16 +114,17 @@
 
 ### 브리핑 지시문
 
-자리는 `<캠페인 폴더>` 하나다. 그 밖의 글은 고치지 않는다.
+자리는 `<캠페인 폴더>`와 `<인스턴스>` 둘이다. 그 밖의 글은 고치지 않는다.
 
 ```text
 너는 캠페인의 진척을 브리핑하는 작성자다. 이 글이 네가 받는 지시의 전부다.
 
 - 캠페인 폴더: <캠페인 폴더>
+- 인스턴스: <인스턴스>
 
 순서
 
-1. 프로젝트 루트에서 `<스킬 폴더>/target/release/pm --campaigns <캠페인 폴더> brief`를 부른다. 출력의 write_to가 브리핑 파일의 경로다.
+1. 프로젝트 루트에서 `<스킬 폴더>/target/release/pm --campaigns <캠페인 폴더> --instance <인스턴스> brief`를 부른다. 출력의 write_to가 브리핑 파일의 경로다.
 2. 그 출력과, 필요하면 인스턴스의 journey.jsonl 마지막 부분과 cells/*/cell.md를 읽는다. 대화 기록이나 다른 사람의 설명을 근거로 쓰지 않는다.
 3. 브리핑 파일을 아래 차례의 절로 고쳐 쓴다. 이전 내용은 남기지 않는다.
    - `## 사람을 기다리는 결정`: 출력의 waiting을 번호(id), 종류, 물음과 함께 적는다. 없으면 "없음"이라고 적는다.
@@ -128,7 +132,7 @@
    - `## 지난 브리핑 뒤에 바뀐 것`: 닫힌 cell, 통과하거나 실패한 gate, 방향 조정.
    - `## 다음에 할 일`: 출력의 actionable 앞에서 세 개까지.
    - `## 지표`: 실행한 검사 수, 재사용·덮임 수, 거절 수, 강제 재실행 수.
-4. `<스킬 폴더>/target/release/pm --campaigns <캠페인 폴더> brief --done <브리핑 파일의 경로>`를 부른다.
+4. `<스킬 폴더>/target/release/pm --campaigns <캠페인 폴더> --instance <인스턴스> brief --done <브리핑 파일의 경로>`를 부른다.
 
 범위
 

@@ -105,22 +105,33 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn states(hooks: &Value) -> Vec<String> {
+fn field_values(hooks: &Value, key: &str) -> Vec<String> {
     let mut out: Vec<String> = hooks
         .as_array()
         .expect("a list of hooks")
         .iter()
-        .map(|h| h["state"].as_str().expect("a state").to_string())
+        .map(|h| h[key].as_str().expect("a string field").to_string())
         .collect();
     out.sort();
     out.dedup();
     out
 }
 
+fn states(hooks: &Value) -> Vec<String> {
+    field_values(hooks, "state")
+}
+
 fn stop_command(hooks_doc: &Value) -> String {
     hooks_doc["hooks"]["Stop"][0]["hooks"][0]["command"]
         .as_str()
         .expect("a hook command")
+        .to_string()
+}
+
+fn post_tool_command(hooks_doc: &Value) -> String {
+    hooks_doc["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("a PostToolUse hook command")
         .to_string()
 }
 
@@ -132,6 +143,7 @@ fn agy_stop_command(hooks_doc: &Value) -> String {
 }
 
 fn pre_tool_command(hooks_doc: &Value) -> String {
+    assert_eq!(hooks_doc["hooks"]["PreToolUse"][0]["matcher"], "*");
     hooks_doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         .as_str()
         .expect("a PreToolUse hook command")
@@ -216,6 +228,8 @@ fn apply_then_again_keeps_everything() {
         );
     }
     assert_eq!(states(&first["hooks"]), ["created"]);
+    assert_eq!(field_values(&first["hooks"], "pre_tool"), ["created"]);
+    assert_eq!(field_values(&first["hooks"], "post_tool"), ["created"]);
     let readme = inst.root.join("campaigns").join("README.md");
     fs::write(&readme, "mine\n").unwrap();
     let (_, second) = inst.pm(&["init", "--apply"]);
@@ -226,6 +240,8 @@ fn apply_then_again_keeps_everything() {
     want.sort();
     assert_eq!(kept, want);
     assert_eq!(states(&second["hooks"]), ["present"]);
+    assert_eq!(field_values(&second["hooks"], "pre_tool"), ["present"]);
+    assert_eq!(field_values(&second["hooks"], "post_tool"), ["present"]);
     assert_eq!(fs::read_to_string(&readme).unwrap(), "mine\n");
 }
 
@@ -242,12 +258,19 @@ fn existing_hook_file_is_not_modified() {
     );
     let hook = &out["hooks"][0];
     assert_eq!(hook["state"], "exists-not-modified");
+    assert_eq!(hook["post_tool"], "missing");
+    assert_eq!(hook["pre_tool"], "missing");
     let command = stop_command(&hook["snippet"]);
     assert!(
         command.contains("${CLAUDE_PROJECT_DIR}/.claude/skills/progress-monitor/target/release/pm"),
         "{command}"
     );
     assert!(command.ends_with("stop-hook --harness claude"), "{command}");
+    let pre_cmd = pre_tool_command(&hook["snippet"]);
+    assert!(
+        pre_cmd.ends_with("pre-tool-hook --harness claude"),
+        "{pre_cmd}"
+    );
 }
 
 #[test]
@@ -259,6 +282,10 @@ fn codex_hook_points_at_the_skill() {
     assert_eq!(
         stop_command(&data),
         ".agents/skills/progress-monitor/target/release/pm stop-hook --harness codex"
+    );
+    assert_eq!(
+        post_tool_command(&data),
+        ".agents/skills/progress-monitor/target/release/pm post-tool-hook --harness codex"
     );
     assert_eq!(
         pre_tool_command(&data),
@@ -289,6 +316,7 @@ fn agy_hook_points_at_the_skill() {
         "skills/progress-monitor/target/release/pm pre-tool-hook --harness agy"
     );
     assert_eq!(out["hooks"][0]["pre_tool"], "created");
+    assert!(out["hooks"][0].get("post_tool").is_none());
     let harnesses: Vec<&str> = out["hooks"]
         .as_array()
         .unwrap()
@@ -321,11 +349,45 @@ fn all_harness_lays_three_hooks_while_both_stays_two() {
         .collect();
     assert_eq!(all_harnesses, ["claude", "codex", "agy"]);
     assert_eq!(states(&out_all["hooks"]), ["created"]);
+    assert_eq!(field_values(&out_all["hooks"], "pre_tool"), ["created"]);
     let agy_text = fs::read_to_string(inst_all.root.join(".agents").join("hooks.json")).unwrap();
     let agy_data: Value = serde_json::from_str(&agy_text).unwrap();
     assert_eq!(
         agy_stop_command(&agy_data),
         "../.claude/skills/progress-monitor/target/release/pm stop-hook --harness agy"
+    );
+    assert_eq!(
+        agy_pre_tool_command(&agy_data),
+        "../.claude/skills/progress-monitor/target/release/pm pre-tool-hook --harness agy"
+    );
+}
+
+#[test]
+fn existing_stop_only_hook_reports_missing_pre_tool() {
+    let inst = Installed::new(".agents/skills");
+    let hooks_file = inst.root.join(".agents").join("hooks.json");
+    fs::create_dir_all(hooks_file.parent().unwrap()).unwrap();
+    let stop_only = serde_json::json!({
+        "progress-monitor": {
+            "Stop": [{
+                "type": "command",
+                "command": "skills/progress-monitor/target/release/pm stop-hook --harness agy",
+                "timeout": 30
+            }]
+        }
+    });
+    let original = serde_json::to_string_pretty(&stop_only).unwrap() + "\n";
+    fs::write(&hooks_file, &original).unwrap();
+    let (_, out) = inst.pm(&["init", "--apply", "--harness", "agy"]);
+    assert_eq!(fs::read_to_string(&hooks_file).unwrap(), original);
+    let hook = &out["hooks"][0];
+    assert_eq!(
+        (hook["state"].as_str(), hook["pre_tool"].as_str()),
+        (Some("present"), Some("missing"))
+    );
+    assert_eq!(
+        agy_pre_tool_command(&hook["snippet"]),
+        "skills/progress-monitor/target/release/pm pre-tool-hook --harness agy"
     );
 }
 

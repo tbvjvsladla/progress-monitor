@@ -1,7 +1,7 @@
 {
   "manifest_version": "2.0.0",
   "package": "progress-monitor",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "inventory_excludes": [
     "PACKAGE_MANIFEST.json",
     ".git",
@@ -9,7 +9,7 @@
     ".cache",
     "target"
   ],
-  "file_count": 116,
+  "file_count": 119,
   "files": [
     {
       "path": ".gitattributes",
@@ -38,27 +38,27 @@
     },
     {
       "path": "PORTING.md",
-      "bytes": 100484,
+      "bytes": 104265,
       "mode": "0644"
     },
     {
       "path": "README.md",
-      "bytes": 21063,
+      "bytes": 24212,
       "mode": "0644"
     },
     {
       "path": "SKILL.md",
-      "bytes": 17208,
+      "bytes": 22776,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/README.md",
-      "bytes": 36408,
+      "bytes": 42142,
       "mode": "0644"
     },
     {
       "path": "assets/campaigns/_template/campaign.json",
-      "bytes": 3051,
+      "bytes": 3356,
       "mode": "0644"
     },
     {
@@ -158,7 +158,7 @@
     },
     {
       "path": "references/contract.md",
-      "bytes": 4005,
+      "bytes": 5565,
       "mode": "0644"
     },
     {
@@ -173,12 +173,12 @@
     },
     {
       "path": "references/hooks.md",
-      "bytes": 8075,
+      "bytes": 14044,
       "mode": "0644"
     },
     {
       "path": "references/monitor.md",
-      "bytes": 11563,
+      "bytes": 13509,
       "mode": "0644"
     },
     {
@@ -188,7 +188,7 @@
     },
     {
       "path": "references/watch.md",
-      "bytes": 21269,
+      "bytes": 24359,
       "mode": "0644"
     },
     {
@@ -218,22 +218,22 @@
     },
     {
       "path": "src/campaign.rs",
-      "bytes": 31265,
+      "bytes": 30838,
       "mode": "0644"
     },
     {
       "path": "src/checks.rs",
-      "bytes": 20906,
+      "bytes": 21260,
       "mode": "0644"
     },
     {
       "path": "src/cli.rs",
-      "bytes": 15525,
+      "bytes": 18331,
       "mode": "0644"
     },
     {
       "path": "src/commands.rs",
-      "bytes": 82740,
+      "bytes": 86609,
       "mode": "0644"
     },
     {
@@ -253,12 +253,12 @@
     },
     {
       "path": "src/hook.rs",
-      "bytes": 16802,
+      "bytes": 20888,
       "mode": "0644"
     },
     {
       "path": "src/init.rs",
-      "bytes": 7432,
+      "bytes": 8352,
       "mode": "0644"
     },
     {
@@ -273,22 +273,27 @@
     },
     {
       "path": "src/leaves.rs",
-      "bytes": 14137,
+      "bytes": 19587,
       "mode": "0644"
     },
     {
       "path": "src/lib.rs",
-      "bytes": 3002,
+      "bytes": 3142,
       "mode": "0644"
     },
     {
       "path": "src/lint/cli.rs",
-      "bytes": 13601,
+      "bytes": 17053,
       "mode": "0644"
     },
     {
       "path": "src/lint/control.rs",
       "bytes": 34584,
+      "mode": "0644"
+    },
+    {
+      "path": "src/lint/cross.rs",
+      "bytes": 20106,
       "mode": "0644"
     },
     {
@@ -298,7 +303,7 @@
     },
     {
       "path": "src/lint/mod.rs",
-      "bytes": 13222,
+      "bytes": 13237,
       "mode": "0644"
     },
     {
@@ -308,12 +313,17 @@
     },
     {
       "path": "src/lock.rs",
-      "bytes": 2637,
+      "bytes": 4979,
       "mode": "0644"
     },
     {
       "path": "src/manifest.rs",
       "bytes": 8015,
+      "mode": "0644"
+    },
+    {
+      "path": "src/multi.rs",
+      "bytes": 112010,
       "mode": "0644"
     },
     {
@@ -323,7 +333,7 @@
     },
     {
       "path": "src/pause.rs",
-      "bytes": 6813,
+      "bytes": 6912,
       "mode": "0644"
     },
     {
@@ -353,7 +363,7 @@
     },
     {
       "path": "src/status.rs",
-      "bytes": 28659,
+      "bytes": 31217,
       "mode": "0644"
     },
     {
@@ -373,7 +383,7 @@
     },
     {
       "path": "src/watch/apply.rs",
-      "bytes": 12646,
+      "bytes": 12835,
       "mode": "0644"
     },
     {
@@ -383,12 +393,12 @@
     },
     {
       "path": "src/watch/commands.rs",
-      "bytes": 13923,
+      "bytes": 16299,
       "mode": "0644"
     },
     {
       "path": "src/watch/hooks.rs",
-      "bytes": 8159,
+      "bytes": 8791,
       "mode": "0644"
     },
     {
@@ -443,7 +453,7 @@
     },
     {
       "path": "src/watch/subagents.rs",
-      "bytes": 13508,
+      "bytes": 13519,
       "mode": "0644"
     },
     {
@@ -463,7 +473,7 @@
     },
     {
       "path": "src/watch/worker.rs",
-      "bytes": 16552,
+      "bytes": 16745,
       "mode": "0644"
     },
     {
@@ -483,7 +493,7 @@
     },
     {
       "path": "tests/documented_commands.rs",
-      "bytes": 7479,
+      "bytes": 7933,
       "mode": "0644"
     },
     {
@@ -522,13 +532,18 @@
       "mode": "0644"
     },
     {
+      "path": "tests/multi.rs",
+      "bytes": 30190,
+      "mode": "0644"
+    },
+    {
       "path": "tests/package.rs",
-      "bytes": 14241,
+      "bytes": 17613,
       "mode": "0644"
     },
     {
       "path": "tests/pause.rs",
-      "bytes": 14267,
+      "bytes": 14880,
       "mode": "0644"
     },
     {
@@ -558,7 +573,7 @@
     },
     {
       "path": "tests/watch_chat.rs",
-      "bytes": 19205,
+      "bytes": 19208,
       "mode": "0644"
     },
     {
@@ -573,7 +588,7 @@
     },
     {
       "path": "tests/watch_setup.rs",
-      "bytes": 9816,
+      "bytes": 9886,
       "mode": "0644"
     },
     {

@@ -795,3 +795,24 @@ Rust에만 있는 시험
 - 대조 도구의 PATH에 `tar`와 `gzip`을 더했다. 위 표의 `PARITY-FAIL`은 그 전의 결과다. 더한 뒤에는 119 사례와 음성 대조 17건이 모두 맞아 `PARITY-PASS`다.
 - 이식 검토 뒤 두 곳을 원본에 맞췄다. 종료 알림은 정규식 대신 문자열 찾기로 읽는다(`fancy-regex`는 수십만 글자에서 되추적 한도에 걸린다). 세션 기록의 줄은 CR 하나로도 끝난다. 대조 사례 `end_notices_of_any_shape`, `record_lines_ended_by_a_bare_return`과 `tests/watch_subagents.rs`의 시험 두 건이 이를 본다. 대조 사례는 모두 121건이다.
 - 그 뒤 원본과 함께 작업자 권한의 기본값을 하네스의 설정을 따르는 것으로 바꿨다. 위 대응표에 `PermissionTests` 두 건을 더했고, 권한 값마다 작업자의 명령을 비교하는 대조 사례 네 건(`worker_*`)을 더해 모두 125건이다.
+
+## 1.6.0의 실행기 — 다중 병렬 캠페인, 1:1 세션·인계, 공유 자원 임대, PreToolUse 격리
+
+`logic-py` 1.6.0(커밋 `beef5305`)의 다중 캠페인·1:1 세션 원장·공유 자원 임대·조정 원장·`PreToolUse` 선택 스킬 및 MCP Level 2 런타임 격리·교차 lint를 `logic-rust` 2.6.0으로 옮겼다(코어 이식 `c1d891f`, R1 검토 수정 `2a9a444`, 2.6.0 패키징). 외부 크레이트 의존성은 추가하지 않았다.
+
+### 원본 → Rust 대응
+
+| 원본(`logic-py` 1.6.0) | Rust(`logic-rust` 2.6.0) | 내용 |
+|---|---|---|
+| `scripts/pm_multi.py` | `src/multi.rs`, `src/lock.rs`(`RootLockGuard`), `src/campaign.rs` | 다중 줄 `ACTIVE`, 재진입 루트 잠금(`campaigns/.lock` → 인스턴스 `.lock`), 정규화 대상 저장소 배타성(`target.root`·`target.projects`·`owns`), `_sessions.json` 1:1 바인딩·위임·교차 세션 인계(`fencing_token`, 경로 A/B), `_resources/*.lease.json` 임대·생존 검증·대기 큐, `_coord/decisions.jsonl` 조정 원장, `pre-tool-hook` 선택 스킬·MCP Level 2 격리 |
+| `scripts/pm.py` (1.6.0 CLI·훅·`init`·환경 주입) | `src/leaves.rs`, `src/cli.rs`, `src/commands.rs`, `src/status.rs`, `src/hook.rs`, `src/init.rs`, `src/proc.rs`, `src/checks.rs`, `src/watch/` | 전역/하위 `--instance`/`PM_INSTANCE`, `open --harness/--session/--pid`, `close`, `status --all`, `watch overview`, `session *`, `resource *`, `coord *`, `pre-tool-hook`, `post-tool-hook --harness agy`, 3종 하네스 `PreToolUse` `init` 스니펫(`agy` 그룹형 `matcher: "*"`), `proof.check`·검사 명령에 `PM_INSTANCE`·`PM_CAMPAIGNS_DIR` 주입 |
+| `scripts/check_campaign.py --cross` | `src/lint/cross.rs`, `src/lint/cli.rs` | `ACTIVE`·대상 배타성·`_sessions.json`·위임·`_resources/`·`_coord/decisions.jsonl` 교차 규칙 11종(`CROSS_LINT OK`/`CROSS_LINT FAIL`) |
+| `tests/test_multi_campaign.py` | `tests/multi.rs` | 다중 `ACTIVE`, 배타성, 1:1 세션·위임·교차 인계 경로 A/B·`session-fenced`, 공유 자원 생존 보존·강제 회수·양보, 조정 원장, `pre-tool-hook` 3종 하네스, 교차 lint, TTL 경계 회귀(7건) |
+| `tests/test_package.py` (1.6.0) | `tests/package.rs`, `tests/documented_commands.rs` | 3종 `PreToolUse` 훅 생성·`Stop`-only 설치본의 `pre_tool: "missing"` 회귀, 2.6.0 신규 명령 18종 문서-파서 정합 검증 |
+| Python ↔ Rust 대조 시험 | `tests/test_progress_monitor_parity.py` (워크스페이스 대조 스위트) | 동일 시나리오에서 `logic-py` 1.6.0과 `logic-rust` 2.6.0의 종료 코드·JSON 키·`refused`·파일 스키마·`check_campaign --cross` 비교 |
+
+### 검토 반영 및 보존 사항
+
+- R1 차단 지적 `r1-1`(커밋 `2a9a444`): `src/multi.rs`의 `lease_ttl_seconds`와 `lease_expiry_moment`가 비유한(`NaN`, `±Infinity`), 0 이하, `i64` 마이크로초·달력 범위(`0001-01-01`..`9999-12-31`) 초과 `--ttl-seconds`/`--ttl-minutes`를 패닉이나 손상 없이 `Usage`(종료 코드 2)로 거부하도록 고정하고 `tests/multi.rs`에 회귀 시험을 추가했다.
+- `stop-hook`, `post-tool-hook`, `pre-tool-hook`은 어떤 입력 오류나 내부 예외에서도 종료 코드 0으로 fail-open(`agy` `pre-tool-hook`은 `{"decision":"allow"}`)하며, `v1.5.0` 단일 줄 `ACTIVE`와 `activation.json`(`state: "open"`) 형식을 하위 호환으로 유지한다.
+- 문서와 패키징: `Cargo.toml`·`Cargo.lock`·`SKILL.md`·`README.md`·`PACKAGE_MANIFEST.json`을 `2.6.0`(119개 파일)으로 맞추고, `references/{hooks,monitor,watch,contract}.md`와 `assets/campaigns/{README.md,_template/campaign.json}`을 Rust 실행 경로(`<스킬 폴더>/target/release/pm`, `check_campaign`, `cargo build --release --locked`) 규약에 맞춰 갱신했다.
