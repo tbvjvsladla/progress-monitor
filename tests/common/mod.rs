@@ -12,6 +12,7 @@ pub mod chat;
 pub mod watch;
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -201,6 +202,15 @@ impl Sandbox {
 
     /// Give this process the variables of the `pm` calls, for a test that calls the library itself.
     pub fn export_env(&self) {
+        let pm_vars: Vec<OsString> = std::env::vars_os()
+            .filter_map(|(key, _)| key.to_string_lossy().starts_with("PM_").then_some(key))
+            .collect();
+        for key in pm_vars {
+            std::env::remove_var(&key);
+        }
+        for key in ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"] {
+            std::env::remove_var(key);
+        }
         for (key, value) in self.env.borrow().iter() {
             std::env::set_var(key, value);
         }
