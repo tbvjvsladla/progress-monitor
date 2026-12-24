@@ -38,6 +38,11 @@ class Sandbox:
     def __init__(self, case: unittest.TestCase, budgets: dict | None = None, opened: bool = True,
                  open_args: tuple = ()):
         self.case = case
+        patched = mock.patch.dict(os.environ)
+        patched.start()
+        case.addCleanup(patched.stop)
+        for key in [k for k in os.environ if k.startswith("PM_") or k in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")]:
+            os.environ.pop(key, None)
         self.tmp = Path(tempfile.mkdtemp(prefix="pm-test-"))
         case.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.target = self.tmp / "target"
@@ -1967,7 +1972,8 @@ class AgyHookTests(unittest.TestCase):
     def test_init_agy_both_and_all(self):
         project = Path(tempfile.mkdtemp(prefix="pm-init-agy-"))
         self.addCleanup(shutil.rmtree, project, ignore_errors=True)
-        env = {**os.environ, "PM_PROJECT_ROOT": str(project)}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PM_")}
+        env["PM_PROJECT_ROOT"] = str(project)
         # both keeps claude+codex only
         res_both = subprocess.run([sys.executable, "-B", str(SCRIPT), "init", "--harness", "both"],
                                   capture_output=True, text=True, env=env, check=True)
