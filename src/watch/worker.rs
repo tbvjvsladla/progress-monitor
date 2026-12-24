@@ -418,11 +418,17 @@ pub fn start_worker(
         shell_joined(&command)
     );
     let repo = path_text(&camp.paths.repo);
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut args = owned(&["systemd-run", "--user", "--collect"]);
     args.extend([
         format!("--unit={}", field("unit")),
         format!("--working-directory={repo}"),
         "--setenv=PM_WORKER=1".to_string(),
+        format!("--setenv=PM_INSTANCE={inst_name}"),
         format!("--setenv=PM_CAMPAIGNS_DIR={}", path_text(&camp.base)),
         format!("--setenv=PM_PROJECT_ROOT={repo}"),
         format!("--setenv=PM_EXECUTOR=pm-watch/{harness}"),

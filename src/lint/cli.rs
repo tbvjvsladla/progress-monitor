@@ -13,7 +13,7 @@ use crate::paths::{normalise, resolve, Paths};
 use crate::py::obj;
 
 pub const HELP: &str = "\
-usage: check_campaign [-h] [--template] [--root ROOT] [--list-control] [path]
+usage: check_campaign [-h] [--template] [--cross] [--campaigns CAMPAIGNS] [--root ROOT] [--list-control] [path]
 
 Check a campaign instance or the campaign template (see campaigns/README.md).
 
@@ -21,13 +21,15 @@ The check is read-only. It reads one point in time and never runs a declared
 proof.check command.
 
 positional arguments:
-  path            campaign folder (default: campaigns/_template)
+  path                   campaign folder (default: campaigns/_template)
 
 options:
-  -h, --help      show this help message and exit
-  --template      check the target as a template
-  --root ROOT     repository root for relative pointer paths
-  --list-control  print the negative control outcome per rule
+  -h, --help             show this help message and exit
+  --template             check the target as a template
+  --cross                check cross-campaign invariants under campaigns/
+  --campaigns CAMPAIGNS  campaigns directory for --cross
+  --root ROOT            repository root for relative pointer paths
+  --list-control         print the negative control outcome per rule
 
 Rules (name, what fails):
   proof-blank              proof.check or proof.expect is empty
@@ -84,6 +86,8 @@ check only reads them.
 struct Args {
     path: Option<String>,
     template: bool,
+    cross: bool,
+    campaigns: Option<String>,
     root: Option<String>,
     list_control: bool,
 }
@@ -126,7 +130,20 @@ fn parse(argv: &[String]) -> Result<Args, ParseEnd> {
             match (name, inline) {
                 ("-h" | "--help", None) => return Err(ParseEnd::Help),
                 ("--template", None) => args.template = true,
+                ("--cross", None) => args.cross = true,
                 ("--list-control", None) => args.list_control = true,
+                ("--campaigns", Some(value)) => args.campaigns = Some(value.to_string()),
+                ("--campaigns", None) => match argv.get(i + 1) {
+                    Some(next) if !looks_optional(next) => {
+                        args.campaigns = Some(next.clone());
+                        i += 1;
+                    }
+                    _ => {
+                        return Err(ParseEnd::Error(
+                            "argument --campaigns: expected one argument".into(),
+                        ))
+                    }
+                },
                 ("--root", Some(value)) => args.root = Some(value.to_string()),
                 ("--root", None) => match argv.get(i + 1) {
                     Some(next) if !looks_optional(next) => {
@@ -139,7 +156,9 @@ fn parse(argv: &[String]) -> Result<Args, ParseEnd> {
                         ))
                     }
                 },
-                (_, Some(_)) if ["--template", "--list-control", "--help"].contains(&name) => {
+                (_, Some(_))
+                    if ["--template", "--cross", "--list-control", "--help"].contains(&name) =>
+                {
                     return Err(ParseEnd::Error(format!(
                         "argument {name}: ignored explicit argument '{}'",
                         inline.unwrap_or_default()
@@ -210,25 +229,92 @@ pub fn main(argv: &[String]) -> i32 {
         Ok(paths) => paths,
         Err(text) => return internal(&text),
     };
+    let root = match &args.root {
+        Some(text) => match resolve(&os_path(&normalise(text))) {
+            Ok(r) => r,
+            Err(text) => return internal(&text),
+        },
+        None => paths.repo.clone(),
+    };
+    if args.cross {
+        let base_raw = match &args.campaigns {
+            Some(text) => os_path(&normalise(text)),
+            None => match std::env::var("PM_CAMPAIGNS_DIR")
+                .ok()
+                .filter(|v| !v.is_empty())
+            {
+                Some(env) => os_path(&normalise(&env)),
+                None => root.join("campaigns"),
+            },
+        };
+        let base = match resolve(&base_raw) {
+            Ok(b) => b,
+            Err(text) => return internal(&text),
+        };
+        if !is_dir(&base) {
+            let err_doc = Value::Object(obj([
+                ("status", Value::from("ERROR")),
+                ("summary", Value::from("CROSS_LINT FAIL")),
+                (
+                    "error",
+                    Value::from(format!("{}: campaigns directory missing", base.display())),
+                ),
+            ]));
+            return match print(err_doc) {
+                Ok(()) => 2,
+                Err(LintError::Internal(text) | LintError::Unreadable(text)) => internal(&text),
+            };
+        }
+        return match super::cross::check_cross(&base) {
+            Ok((actives, findings)) => {
+                let fail = !findings.is_empty();
+                let doc = Value::Object(obj([
+                    ("status", Value::from(if fail { "FAIL" } else { "PASS" })),
+                    (
+                        "summary",
+                        Value::from(if fail {
+                            "CROSS_LINT FAIL"
+                        } else {
+                            "CROSS_LINT OK"
+                        }),
+                    ),
+                    ("mode", Value::from("cross")),
+                    ("campaigns", Value::from(crate::jsonio::path_text(&base))),
+                    (
+                        "active",
+                        Value::Array(actives.into_iter().map(Value::from).collect()),
+                    ),
+                    ("findings", findings_value(&findings)),
+                ]));
+                match print(doc) {
+                    Ok(()) => {
+                        if fail {
+                            1
+                        } else {
+                            0
+                        }
+                    }
+                    Err(LintError::Internal(text) | LintError::Unreadable(text)) => internal(&text),
+                }
+            }
+            Err(LintError::Internal(text) | LintError::Unreadable(text)) => internal(&text),
+        };
+    }
     let package = paths
         .skill_dir
         .join("assets")
         .join("campaigns")
         .join("_template");
-    let setup = || -> Result<(PathBuf, PathBuf, PathBuf, bool), String> {
-        let root = match &args.root {
-            Some(text) => resolve(&os_path(&normalise(text)))?,
-            None => paths.repo.clone(),
-        };
+    let setup = || -> Result<(PathBuf, PathBuf, bool), String> {
         let template_dir = default_template(&paths, &package)?;
         let target = match &args.path {
             Some(text) => resolve(&os_path(&normalise(text)))?,
             None => template_dir.clone(),
         };
         let template = args.template || target == template_dir || target == resolve(&package)?;
-        Ok((root, template_dir, target, template))
+        Ok((template_dir, target, template))
     };
-    let (root, template_dir, target, template) = match setup() {
+    let (template_dir, target, template) = match setup() {
         Ok(found) => found,
         Err(text) => return internal(&text),
     };

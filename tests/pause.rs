@@ -160,9 +160,10 @@ fn resume_refuses_another_active_and_unpaused() {
     make_active(&sb, "camp2");
     let out = sb.no(&["resume", "camp", "--reason", "come back"]);
     assert_eq!(
-        (out["refused"].clone(), out["campaign"].clone()),
-        (json!("another-campaign-active"), json!("camp2"))
+        (out["refused"].clone(), out["active_campaign"].clone()),
+        (json!("target-already-active"), json!("camp2"))
     );
+    assert_eq!(out["campaign"], json!("camp2"));
     assert!(text(&out["hint"]).contains("pause --reason"));
     assert_eq!(active(&sb).as_deref(), Some("camp2"));
 
@@ -385,7 +386,8 @@ fn pause_and_resume_round_trip() {
 }
 
 /// After a resume that stopped before its event, ACTIVE names the campaign and its last
-/// campaign-level event is the pause: the time from that pause to now is not charged.
+/// campaign-level event is the pause: the stop hook stays silent while paused, and
+/// `pause_spans` runs an open pause up to `moment` (ignoring a pause whose time is unreadable).
 #[test]
 fn paused_time_runs_to_now_after_a_failed_resume() {
     let sb = sandbox();
@@ -403,6 +405,7 @@ fn paused_time_runs_to_now_after_a_failed_resume() {
     );
 
     let moment = now_us();
+    let moment_iso = utc_iso(moment);
     started(&sb, moment, 120);
     sb.retime(moment, |event| match event["event"].as_str() {
         Some("campaign-pause") => Some(110),
@@ -411,17 +414,26 @@ fn paused_time_runs_to_now_after_a_failed_resume() {
     assert_eq!(
         sb.hook_with("s1", "claude", tasks()),
         None,
-        "120 - 110 still paused = 10"
+        "stop-hook stays silent while campaign state is paused"
     );
+    let spans = progress_monitor::pause::pause_spans(&Value::Array(sb.all_events()), &moment_iso)
+        .expect("pause_spans succeeds");
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0][1], json!(moment_iso));
 
-    // a pause whose time cannot be read covers nothing: 120 is over the 90 minutes
+    // a pause whose time cannot be read produces no span
     sb.edit_journey(|event| {
         if event["event"] == "campaign-pause" {
             event.as_object_mut().unwrap().remove("utc");
         }
     });
-    let out = sb
-        .hook_with("s1", "claude", tasks())
-        .expect("the control blocks");
-    assert_eq!(out["decision"], "block");
+    let spans_no_utc =
+        progress_monitor::pause::pause_spans(&Value::Array(sb.all_events()), &moment_iso)
+            .expect("pause_spans succeeds");
+    assert!(spans_no_utc.is_empty());
+    assert_eq!(
+        sb.hook_with("s1", "claude", tasks()),
+        None,
+        "stop-hook still stays silent while campaign state is paused"
+    );
 }

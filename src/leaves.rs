@@ -1,12 +1,17 @@
 //! The commands of `pm`: their paths, arguments and handlers, and the usage text.
 
+use std::path::Path;
+
 use crate::campaign::Campaign;
 use crate::cli::Args;
 use crate::commands as c;
 use crate::decisions as d;
+use crate::multi as m;
+use crate::paths::Paths;
 use crate::watch;
 
 pub(crate) type Handler = fn(&mut Campaign, &Args) -> c::Out;
+pub(crate) type MultiHandler = fn(&Path, &str, &Paths, &Args) -> c::Out;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -107,17 +112,24 @@ pub(crate) enum Special {
     None,
     StopHook,
     PostToolHook,
+    PreToolHook,
     Init,
     Resume,
     /// `watch tick` and `watch alert`, which a timer calls while ACTIVE may be empty.
     Scheduled,
+    /// `watch overview`: summarizes all active campaigns without opening a single instance.
+    WatchOverview,
+    /// `session`, `resource`, `coord` multi-campaign commands.
+    Multi,
 }
 
 pub(crate) struct Leaf {
     pub(crate) path: &'static [&'static str],
     pub(crate) positionals: &'static [&'static str],
+    pub(crate) optional_positional: Option<(&'static str, Option<&'static [&'static str]>)>,
     pub(crate) options: &'static [Opt],
     pub(crate) handler: Option<Handler>,
+    pub(crate) multi_handler: Option<MultiHandler>,
     pub(crate) special: Special,
 }
 
@@ -130,8 +142,10 @@ const fn leaf(
     Leaf {
         path,
         positionals,
+        optional_positional: None,
         options,
         handler: Some(handler),
+        multi_handler: None,
         special: Special::None,
     }
 }
@@ -145,15 +159,43 @@ const fn special(
     Leaf {
         path,
         positionals,
+        optional_positional: None,
         options,
         handler: None,
+        multi_handler: None,
         special,
+    }
+}
+
+const fn multi_leaf(
+    path: &'static [&'static str],
+    positionals: &'static [&'static str],
+    optional_positional: Option<(&'static str, Option<&'static [&'static str]>)>,
+    options: &'static [Opt],
+    handler: MultiHandler,
+) -> Leaf {
+    Leaf {
+        path,
+        positionals,
+        optional_positional,
+        options,
+        handler: None,
+        multi_handler: Some(handler),
+        special: Special::Multi,
     }
 }
 
 const BRIEFING: &[&str] = &["true", "false"];
 const HOOK_HARNESS: &[&str] = &["claude", "codex", "agy"];
-const TOOL_HOOK_HARNESS: &[&str] = &["claude", "codex"];
+const HANDOVER_SUBACTION: &[&str] = &["request", "complete"];
+const HANDOVER_MODE: &[&str] = &["auto", "dead", "live"];
+const COORD_KINDS: &[&str] = &[
+    "conflict",
+    "yield",
+    "preempt",
+    "handover-request",
+    "decision",
+];
 const CELL_CHANGES: &[&str] = &["ask", "auto"];
 const WORKER_PERMISSIONS: &[&str] = &[
     "read-only",
@@ -174,9 +216,13 @@ pub(crate) static LEAVES: &[Leaf] = &[
             choice("--briefing-on-phase", BRIEFING, false),
             float("--briefing-every-hours"),
             float("--briefing-every-minutes"),
+            choice("--harness", HOOK_HARNESS, false),
+            value("--session"),
+            int_opt("--pid"),
         ],
         c::cmd_open,
     ),
+    leaf(&["close"], &[], &[value("--reason")], c::cmd_close),
     leaf(
         &["briefing", "set"],
         &[],
@@ -220,7 +266,7 @@ pub(crate) static LEAVES: &[Leaf] = &[
         &[required("--reason")],
         Special::Resume,
     ),
-    leaf(&["status"], &[], &[], crate::status_cmd),
+    leaf(&["status"], &[], &[flag("--all")], crate::status_cmd),
     leaf(&["metrics"], &[], &[], crate::metrics_cmd),
     leaf(&["brief"], &[], &[value("--done")], c::cmd_brief),
     leaf(&["event"], &["json"], &[], c::cmd_event),
@@ -423,14 +469,161 @@ pub(crate) static LEAVES: &[Leaf] = &[
     special(
         &["post-tool-hook"],
         &[],
-        &[choice("--harness", TOOL_HOOK_HARNESS, true)],
+        &[choice("--harness", HOOK_HARNESS, true)],
         Special::PostToolHook,
+    ),
+    special(
+        &["pre-tool-hook"],
+        &[],
+        &[choice("--harness", HOOK_HARNESS, true)],
+        Special::PreToolHook,
     ),
     special(
         &["init"],
         &[],
         &[choice("--harness", INIT_HARNESS, false), flag("--apply")],
         Special::Init,
+    ),
+    multi_leaf(
+        &["session", "bind"],
+        &[],
+        None,
+        &[
+            value("--instance"),
+            choice("--harness", HOOK_HARNESS, true),
+            value("--session"),
+            int_opt("--pid"),
+        ],
+        m::cmd_session_bind,
+    ),
+    multi_leaf(
+        &["session", "unbind"],
+        &[],
+        None,
+        &[value("--instance")],
+        m::cmd_session_unbind,
+    ),
+    multi_leaf(&["session", "list"], &[], None, &[], m::cmd_session_list),
+    multi_leaf(
+        &["session", "bind-delegate"],
+        &[],
+        None,
+        &[
+            value("--instance"),
+            choice("--harness", HOOK_HARNESS, true),
+            required("--session"),
+        ],
+        m::cmd_session_bind_delegate,
+    ),
+    multi_leaf(
+        &["session", "yield"],
+        &[],
+        None,
+        &[
+            value("--instance"),
+            choice("--harness", HOOK_HARNESS, true),
+            value("--session"),
+        ],
+        m::cmd_session_yield,
+    ),
+    multi_leaf(
+        &["session", "handover"],
+        &[],
+        Some(("subaction", Some(HANDOVER_SUBACTION))),
+        &[
+            value("--instance"),
+            choice("--harness", HOOK_HARNESS, true),
+            value("--session"),
+            value("--ref"),
+            choice("--mode", HANDOVER_MODE, false),
+            int_opt("--pid"),
+        ],
+        m::cmd_session_handover,
+    ),
+    multi_leaf(
+        &["resource", "lease"],
+        &["resource"],
+        None,
+        &[
+            value("--instance"),
+            required("--cell"),
+            float("--ttl-seconds"),
+            float("--ttl-minutes"),
+            int_opt("--pid"),
+            value("--unit"),
+            value("--remote-ref"),
+            int_opt("--priority"),
+        ],
+        m::cmd_resource_lease,
+    ),
+    multi_leaf(
+        &["resource", "heartbeat"],
+        &["resource"],
+        None,
+        &[
+            value("--instance"),
+            float("--ttl-seconds"),
+            float("--ttl-minutes"),
+        ],
+        m::cmd_resource_heartbeat,
+    ),
+    multi_leaf(
+        &["resource", "release"],
+        &["resource"],
+        None,
+        &[value("--instance"), value("--reason"), value("--force-ref")],
+        m::cmd_resource_release,
+    ),
+    multi_leaf(
+        &["resource", "yield"],
+        &["resource"],
+        None,
+        &[
+            value("--instance"),
+            required("--to"),
+            required("--reason"),
+            value("--ref"),
+        ],
+        m::cmd_resource_yield,
+    ),
+    multi_leaf(&["resource", "list"], &[], None, &[], m::cmd_resource_list),
+    multi_leaf(
+        &["resource", "status"],
+        &[],
+        Some(("resource", None)),
+        &[],
+        m::cmd_resource_status,
+    ),
+    multi_leaf(
+        &["coord", "add"],
+        &[],
+        None,
+        &[
+            value("--instance"),
+            required("--to"),
+            choice("--kind", COORD_KINDS, true),
+            required("--text"),
+            value("--ref"),
+        ],
+        m::cmd_coord_add,
+    ),
+    multi_leaf(
+        &["coord", "ack"],
+        &["id"],
+        None,
+        &[value("--instance")],
+        m::cmd_coord_ack,
+    ),
+    multi_leaf(
+        &["coord", "list"],
+        &[],
+        None,
+        &[
+            value("--campaign"),
+            choice("--kind", COORD_KINDS, false),
+            flag("--unacked"),
+        ],
+        m::cmd_coord_list,
     ),
     leaf(
         &["watch", "bind"],
@@ -503,21 +696,23 @@ pub(crate) static LEAVES: &[Leaf] = &[
         &[value("--instance")],
         Special::Scheduled,
     ),
+    special(&["watch", "overview"], &[], &[], Special::WatchOverview),
 ];
 
 pub(crate) const USAGE: &str = "\
 progress-monitor executor for a two-layer campaign.
 
-Usage: pm [--campaigns <dir>] [--executor <who>] <command> ...
+Usage: pm [--campaigns <dir>] [--instance <name>] [--executor <who>] <command> ...
        pm init [--harness claude|codex|agy|both|all] [--apply]   lay campaigns/ and the hooks
 
 Commands:
-  open [--briefing-on-phase true|false] [--briefing-every-hours H] [--briefing-every-minutes M]
+  open [--briefing-on-phase true|false] [--briefing-every-hours H] [--briefing-every-minutes M] [--harness claude|codex|agy] [--session <id>] [--pid <n>]
+  close [--reason <why>]
   briefing set [--every-minutes M] [--on-phase true|false] --ref <r>
   policy set [--cell-changes ask|auto] [--worker-permission <p>] --ref <r>
   approval add --kinds a,b --cell <c>... --ref <r> | approval revoke <id> --reason <why>
   pause --reason <why> | resume <name> --reason <why>
-  status | metrics | brief [--done <path>] | event <json>
+  status [--all] | metrics | brief [--done <path>] | event <json>
   phase start|retry <cell> <phase> | phase close <cell> <phase> [--attempt <n>]
   gate run <group> [--force <check> --reason <why>] | gate reopen <group> --reason <why>
   final run [--force <check> --reason <why>]
@@ -536,14 +731,17 @@ Commands:
   verify close <cell> [--out <dir>] --ref <r> [--plan <n>] [--manifest <m> [--manifest-root <d>]] [--stats <j>] [--allow-extra]
   index rebuild | history --item <id> [--axis k=v]... [--cell <c>]
   receipts import <cell> --out <dir> --ref <r> [--source-commit <r>] [--harness-commit <r>] [--manifest <m> [--manifest-root <d>]]
+  session bind|unbind|list|bind-delegate|yield|handover ...
+  resource lease|heartbeat|release|yield|list|status ...
+  coord add|ack|list ...
   watch bind --harness codex|claude|agy [--session <id>] [--pid <n>]
-  watch tick [--dry-run] [--instance <name>] | watch alert [--instance <name>]
+  watch tick [--dry-run] [--instance <name>] | watch alert [--instance <name>] | watch overview
   watch claim <tick> | watch listen [--timeout-s <n>]
   watch wait (--pid <n> | --unit <name>) --until <iso time> --reason <why> [--cell <c>]
   watch pause|resume --reason <why> | watch install|uninstall [--apply] | watch doctor
-  stop-hook --harness claude|codex|agy | post-tool-hook --harness claude|codex
+  stop-hook --harness claude|codex|agy | post-tool-hook --harness claude|codex|agy | pre-tool-hook --harness claude|codex|agy
   init [--harness claude|codex|agy|both|all] [--apply]
 
 Exit codes: 0 ok, 1 a check failed or the request was refused, 2 usage or
-unreadable input. `stop-hook` and `post-tool-hook` always exit 0.
+unreadable input. `stop-hook`, `post-tool-hook`, and `pre-tool-hook` always exit 0.
 ";

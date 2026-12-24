@@ -631,6 +631,28 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
         let watch = crate::watch::report::status_block(camp)?;
         status.insert("watch".into(), Value::Object(watch));
     }
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let sessions = crate::multi::read_sessions(&camp.base)?;
+    let binding = sessions
+        .get("bindings")
+        .and_then(Value::as_object)
+        .and_then(|b| b.get(&inst_name))
+        .and_then(Value::as_object)
+        .cloned();
+    let handover = binding
+        .as_ref()
+        .and_then(|b| b.get("handover"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let is_active = crate::multi::active_instances(&camp.base)?
+        .iter()
+        .any(|name| name == &inst_name);
+    let resources = crate::multi::campaign_resources(&camp.base, &inst_name)?;
+    let selected = crate::multi::campaign_allowed_skills(&camp.base, &inst_name)?;
     status.extend(obj([
         ("ok", Value::Bool(true)),
         (
@@ -639,6 +661,14 @@ pub fn build_status(camp: &mut Campaign) -> Res<Obj> {
         ),
         ("instance", Value::from(crate::jsonio::path_text(&camp.dir))),
         ("target", Value::from(crate::jsonio::path_text(&camp.root))),
+        ("active", Value::Bool(is_active)),
+        (
+            "session_binding",
+            binding.map_or(Value::Null, Value::Object),
+        ),
+        ("handover", handover),
+        ("resources", Value::Object(resources)),
+        ("selected_skills", Value::Object(selected)),
         ("cells", Value::Array(cells)),
         ("groups", Value::Array(groups)),
         (
@@ -783,4 +813,49 @@ pub fn build_metrics(camp: &mut Campaign) -> Res<Obj> {
         ("gates", Value::Object(gates)),
     ]));
     Ok(metrics)
+}
+
+pub fn cmd_status_all(
+    base: &std::path::Path,
+    executor: &str,
+    paths: &crate::paths::Paths,
+) -> Res<Obj> {
+    let names = crate::multi::active_instances(base)?;
+    let mut campaigns = Obj::new();
+    for name in &names {
+        let mut camp = Campaign::open_instance(base, executor, paths, Some(name))?;
+        campaigns.insert(name.clone(), Value::Object(build_status(&mut camp)?));
+    }
+    let sessions = crate::multi::read_sessions(base)?;
+    let resources: Vec<Value> = crate::multi::list_resources(base)?
+        .into_iter()
+        .map(Value::Object)
+        .collect();
+    let unacked: Vec<Value> = crate::multi::read_coord_decisions(base)?
+        .into_iter()
+        .filter(|d| {
+            d.get("acks")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .map(Value::Object)
+        .collect();
+    Ok(obj([
+        ("ok", Value::Bool(true)),
+        (
+            "active",
+            Value::Array(names.into_iter().map(Value::from).collect()),
+        ),
+        ("paused", strings(&crate::campaign::paused_instances(base)?)),
+        ("campaigns", Value::Object(campaigns)),
+        (
+            "sessions",
+            sessions
+                .get("bindings")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Obj::new())),
+        ),
+        ("resources", Value::Array(resources)),
+        ("unacked_coord", Value::Array(unacked)),
+    ]))
 }

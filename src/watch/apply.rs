@@ -15,7 +15,7 @@ use crate::watch::live::stop_unit;
 use crate::watch::notice::tell;
 use crate::watch::snapshot::Item;
 use crate::watch::state::{
-    add_metric, current_name, drop_outbox, editing, load_state, save_state, Fields, OUTBOX_FILE,
+    add_metric, drop_outbox, editing, load_state, save_state, Fields, OUTBOX_FILE,
 };
 use crate::watch::tick::skip_reason;
 use crate::watch::units::unit_slug;
@@ -27,7 +27,12 @@ use crate::watch::HARNESSES;
 /// Why an action did not succeed, or None.
 type Trouble = Option<String>;
 
-fn queue_message(camp: &Campaign, session: &str, text: &str, host: &dyn Host) -> Res<Trouble> {
+pub(crate) fn queue_message(
+    camp: &Campaign,
+    session: &str,
+    text: &str,
+    host: &dyn Host,
+) -> Res<Trouble> {
     if !has_program("codex") {
         return Ok(Some("codex is missing".to_string()));
     }
@@ -104,8 +109,15 @@ fn prepare_worker(camp: &mut Campaign, state: &Obj, order: &WorkerOrder) -> Res<
 
 /// Whether the campaign or the watcher was paused or closed since the tick decided. The lock is held.
 fn closed_meanwhile(camp: &mut Campaign, state: &Obj) -> Res<bool> {
-    let is_current = camp.dir.file_name() == Some(current_name(&camp.base)?.as_ref());
-    Ok(state.part("paused").is_some() || !is_current || skip_reason(camp)?.is_some())
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let is_active = crate::multi::active_instances(&camp.base)?
+        .iter()
+        .any(|name| name == &inst_name);
+    Ok(state.part("paused").is_some() || !is_active || skip_reason(camp)?.is_some())
 }
 
 fn is_of_tick(record: Option<&Obj>, tick: i64) -> bool {

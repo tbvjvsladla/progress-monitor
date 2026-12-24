@@ -344,7 +344,7 @@ fn bind_and_pause_remove_the_outbox() {
             "--harness",
             "claude",
             "--session",
-            "s2",
+            SESSION,
             "--pid",
             "1",
         ],

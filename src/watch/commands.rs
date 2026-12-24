@@ -17,15 +17,14 @@ use crate::paths::Paths;
 use crate::proc::ProcTree;
 use crate::py::{as_obj, is_plain_name, obj, Obj};
 use crate::time::{parse_time, stamp_now};
-use crate::watch::hooks::window_opened;
-use crate::watch::host::{record_alive, Host, System};
+use crate::watch::host::{record_alive, System};
 use crate::watch::live::{live_waits, stop_unit, wait_alive};
 use crate::watch::message::RELISTEN;
 use crate::watch::notice::notify;
-use crate::watch::session::{bound_session, find_transcript, read_session};
+use crate::watch::session::{bound_session, read_session};
 use crate::watch::state::{
-    config, current_name, drop_outbox, editing, ledger, load_state, save_state, seconds_between,
-    watched, Fields, OUTBOX_FILE,
+    config, drop_outbox, editing, ledger, load_state, save_state, seconds_between, watched, Fields,
+    OUTBOX_FILE,
 };
 use crate::watch::tick::{run_tick, skip_reason};
 use crate::watch::verdict::stopped_by_user;
@@ -53,75 +52,54 @@ fn given_pid(args: &Args) -> Res<Option<i64>> {
     Ok(pid.filter(|pid| *pid != 0))
 }
 
-/// The session id the harness gives its own child processes.
-fn own_session(harness: &str) -> Option<String> {
-    let variable = match harness {
-        "codex" => "CODEX_THREAD_ID",
-        "claude" => "CLAUDE_CODE_SESSION_ID",
-        _ => return None,
-    };
-    std::env::var(variable).ok()
-}
-
 pub fn cmd_bind(camp: &mut Campaign, args: &Args) -> Out {
     let harness = args.opt("--harness").unwrap_or("");
-    let given = args.opt("--session").map(String::from);
-    let session = given
-        .filter(|session| !session.is_empty())
-        .or_else(|| own_session(harness))
-        .filter(|session| !session.is_empty())
-        .ok_or_else(|| {
-            PmError::usage(
-                "watch bind needs --session (or run it inside the session, which sets CODEX_THREAD_ID for \
-                 Codex and CLAUDE_CODE_SESSION_ID for Claude Code)",
-            )
-        })?;
-    let pid = match given_pid(args)? {
-        None => System.harness_process(harness)?,
-        pid => pid,
-    };
-    let mut bound = obj([
-        ("harness", Value::from(harness)),
-        ("session", Value::from(session.as_str())),
-        (
-            "transcript",
-            Value::from(find_transcript(harness, &session)?),
-        ),
-    ]);
-    bound.extend(obj(process_fields(pid)?));
-    bound.set("since", stamp_now()?);
-    editing(camp, |camp, state| {
-        let opened = window_opened(state.part("bound"), &bound, &System)?;
-        bound.set("opened", opened);
-        state.set("bound", bound.clone());
-        state.unset(&["message", "transcript", "writer", "nudge", "last_delivery"]);
-        state.set("resumed_interrupts", 0);
-        state.unset(&["chat"]);
-        state.set("dry", Vec::<Value>::new());
-        state.set("subagents", Obj::new());
-        state.set("earlier", Vec::<Value>::new());
-        save_state(camp, state)?;
-        drop_outbox(camp)?;
-        let mut monitor = camp.monitor()?;
-        monitor.set("session", session);
-        camp.save_monitor(&monitor)
-    })?;
+    let session = crate::multi::session_from_env(harness, args.opt("--session"))?;
+    let pid = given_pid(args)?;
+    let base = camp.base.clone();
+    let paths = camp.paths.clone();
+    let executor = camp.executor.clone();
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (_binding, watch_bound) = crate::multi::bind_session(
+        &base,
+        &paths,
+        &inst_name,
+        harness,
+        &session,
+        crate::multi::BindOptions {
+            pid,
+            sync_watch: true,
+            executor: &executor,
+            camp_locked: false,
+        },
+        Some(camp),
+    )?;
     Ok(obj([
         ("ok", Value::Bool(true)),
-        ("bound", Value::Object(bound)),
+        ("bound", watch_bound.map_or(Value::Null, Value::Object)),
     ]))
 }
 
 /// `watch tick` and `watch alert` as a timer calls them: a paused or closed campaign is not an error.
 pub fn scheduled(base: &Path, executor: &str, paths: &Paths, args: &Args, alert: bool) -> Out {
-    let current = current_name(base)?;
+    let actives = crate::multi::active_instances(base)?;
+    let default_name = if actives.len() == 1 {
+        actives[0].as_str()
+    } else {
+        ""
+    };
     let name = args
         .opt("--instance")
         .filter(|name| !name.is_empty())
-        .unwrap_or(&current);
+        .or_else(|| args.global_instance().filter(|name| !name.is_empty()))
+        .unwrap_or(default_name);
     if alert {
         let instance = base.join(os_text(name));
-        if !is_plain_name(name) || !instance.is_dir() {
+        if name.is_empty() || !is_plain_name(name) || !instance.is_dir() {
             return Err(PmError::usage(
                 "watch alert: no campaign instance to report about",
             ));
@@ -132,13 +110,13 @@ pub fn scheduled(base: &Path, executor: &str, paths: &Paths, args: &Args, alert:
             ("alerted", Value::from(name)),
         ]));
     }
-    if current.is_empty() || name != current {
+    if name.is_empty() || !actives.iter().any(|a| a == name) {
         return Ok(obj([
             ("ok", Value::Bool(true)),
             ("skipped", Value::from("inactive")),
         ]));
     }
-    let mut camp = Campaign::open(base, executor, paths)?;
+    let mut camp = Campaign::open_instance(base, executor, paths, Some(name))?;
     run_tick(&mut camp, args.flag("--dry-run"), &System)
 }
 
@@ -246,6 +224,9 @@ fn take_message(camp: &mut Campaign) -> Res<Option<Obj>> {
     let data = as_obj(&data)?;
     let mut state = load_state(camp)?;
     fs::remove_file(&outbox).map_err(|e| PmError::os(&e))?;
+    if data.text("kind") == Some("handover-request") {
+        return Ok(Some(data.clone()));
+    }
     let Some(message) = state.part_mut("message").filter(|message| {
         message.text("channel") == Some("listen") && message.get("tick") == data.get("tick")
     }) else {
@@ -266,6 +247,11 @@ pub fn cmd_listen(camp: &mut Campaign, args: &Args) -> Out {
         state.set("listener", listener);
         Ok(())
     })?;
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut waited = 0;
     loop {
         if camp.dir.join(OUTBOX_FILE).is_file() {
@@ -275,7 +261,10 @@ pub fn cmd_listen(camp: &mut Campaign, args: &Args) -> Out {
                 return Ok(reply);
             }
         }
-        let closed = if camp.base.join("ACTIVE").is_file() {
+        let is_active = crate::multi::active_instances(&camp.base)?
+            .iter()
+            .any(|name| name == &inst_name);
+        let closed = if is_active {
             skip_reason(camp)?
         } else {
             Some("inactive")
@@ -382,4 +371,80 @@ pub fn cmd_resume(camp: &mut Campaign, args: &Args) -> Out {
         Ok(())
     })?;
     switched(camp, "resumed", args.opt("--reason").unwrap_or(""))
+}
+
+/// Summarize all active campaigns with their session bindings, handover state, resources, and watch status.
+pub fn cmd_overview(base: &Path, executor: &str, paths: &Paths) -> Out {
+    let names = crate::multi::active_instances(base)?;
+    let sessions = crate::multi::read_sessions(base)?;
+    let mut items = Vec::new();
+    for name in &names {
+        let mut camp = Campaign::open_instance(base, executor, paths, Some(name))?;
+        let binding = sessions
+            .part("bindings")
+            .and_then(|b| b.get(name))
+            .and_then(Value::as_object)
+            .cloned();
+        let state = crate::pause::campaign_state(&crate::pause::json_list(camp.events()?))?;
+        let canonical = crate::multi::canonical_targets(base, &camp.decl)?;
+        let resources = crate::multi::campaign_resources(base, name)?;
+        let selected = crate::multi::campaign_allowed_skills(base, name)?;
+        let actionable_count = crate::status::actionable(&mut camp)?.len();
+        let watch = if watched(&camp) {
+            Value::Object(crate::watch::report::status_block(&camp)?)
+        } else {
+            Value::Null
+        };
+        let handover = binding
+            .as_ref()
+            .and_then(|b| b.get("handover"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        items.push(Value::Object(obj([
+            ("instance", Value::from(name.as_str())),
+            (
+                "campaign",
+                camp.decl.get("id").cloned().unwrap_or(Value::Null),
+            ),
+            ("state", state.map_or(Value::Null, Value::from)),
+            ("target", Value::from(crate::jsonio::path_text(&camp.root))),
+            (
+                "canonical_targets",
+                Value::Array(canonical.into_iter().map(Value::from).collect()),
+            ),
+            (
+                "session_binding",
+                binding.map_or(Value::Null, Value::Object),
+            ),
+            ("handover", handover),
+            ("resources", Value::Object(resources)),
+            ("selected_skills", Value::Object(selected)),
+            ("actionable_count", Value::from(actionable_count)),
+            ("watch", watch),
+        ])));
+    }
+    let resources: Vec<Value> = crate::multi::list_resources(base)?
+        .into_iter()
+        .map(Value::Object)
+        .collect();
+    let unacked: Vec<Value> = crate::multi::read_coord_decisions(base)?
+        .into_iter()
+        .filter(|d| d.list("acks").is_empty())
+        .map(Value::Object)
+        .collect();
+    let paused = crate::campaign::paused_instances(base)?;
+    Ok(obj([
+        ("ok", Value::Bool(true)),
+        (
+            "active",
+            Value::Array(names.into_iter().map(Value::from).collect()),
+        ),
+        (
+            "paused",
+            Value::Array(paused.into_iter().map(Value::from).collect()),
+        ),
+        ("campaigns", Value::Array(items)),
+        ("resources", Value::Array(resources)),
+        ("unacked_coord", Value::Array(unacked)),
+    ]))
 }

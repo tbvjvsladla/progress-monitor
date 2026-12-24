@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::campaign::{Campaign, Fingerprint};
 use crate::error::{PmError, Res};
 use crate::jsonio::write_json;
-use crate::proc::{alive, execute, ProcTree};
+use crate::proc::{alive, execute_with_env, ProcTree};
 use crate::py::{
     eq_str, list_or_empty, need, num, obj, opt_truthy, plus_one, py_eq, py_str, truthy, Num, Obj,
 };
@@ -237,7 +237,17 @@ pub fn run_check(
     )));
     let cmd = py_str(need(check, "cmd")?);
     let expect = py_str(need(check, "expect")?);
-    let done = execute(&cmd, &cwd, &timeout, &temp)?;
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let base_text = crate::jsonio::path_text(&camp.base);
+    let run_env = [
+        ("PM_INSTANCE", inst_name.as_str()),
+        ("PM_CAMPAIGNS_DIR", base_text.as_str()),
+    ];
+    let done = execute_with_env(&cmd, &cwd, &timeout, &temp, Some(&run_env))?;
     let result = if done.error.is_some() {
         "ERROR"
     } else if done.exit_code == Some(0) && done.output.contains(&expect) {

@@ -153,7 +153,7 @@ pub fn stop_hook_holds(camp: &Campaign, host: &dyn Host) -> Res<bool> {
     Ok(!live_waits(&state, &moment)?.is_empty())
 }
 
-/// Text to add to a long turn: a due briefing, a stall nudge, or that a worker is running.
+/// Text to add to a long turn: handover notice, a due briefing, a stall nudge, or that a worker is running.
 pub fn post_tool(
     camp: &mut Campaign,
     payload: &Obj,
@@ -163,9 +163,26 @@ pub fn post_tool(
     if subagent_call(payload, harness)? {
         return Ok(None);
     }
-    let session = payload.get("session_id");
-    let shown = session.map_or("None".to_string(), py_str);
-    hook_seen(camp, "post_tool", harness, &shown)?;
+    let session = given(payload, ["session_id", "conversationId"])
+        .map(py_str)
+        .unwrap_or_default();
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if crate::multi::is_session_fenced(&camp.base, &inst_name, harness, &session)? {
+        return Ok(Some(format!(
+            "[{}] session-fenced: 이 세션의 캠페인 소유권이 종료되었다. 작업을 중단한다.",
+            crate::TOOL
+        )));
+    }
+    if let Some(notice) =
+        crate::multi::handover_notice(&camp.base, &camp.paths, &inst_name, harness, &session)?
+    {
+        return Ok(Some(notice));
+    }
+    hook_seen(camp, "post_tool", harness, &session)?;
     refresh_binding(camp, payload, host)?;
     if !watched(camp) {
         return Ok(None);
@@ -173,7 +190,7 @@ pub fn post_tool(
     let mut state = load_state(camp)?;
     if !state
         .part("bound")
-        .is_some_and(|bound| is_bound_to(bound, session))
+        .is_some_and(|bound| bound.text("session") == Some(session.as_str()))
     {
         return Ok(None);
     }

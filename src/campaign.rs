@@ -45,14 +45,21 @@ pub fn default_monitor() -> Obj {
     }
 }
 
-/// The command prefix printed in guidance, with --campaigns when it is not the default.
-pub fn pm_prefix(paths: &Paths, base: &Path) -> String {
+/// The command prefix printed in guidance, with `--campaigns` and `--instance` when needed.
+pub fn pm_prefix(paths: &Paths, base: &Path, instance: Option<&str>) -> String {
     let pm = paths.pm_command();
     let default = crate::paths::resolve(&paths.repo.join("campaigns")).ok();
-    if default.as_deref() == Some(base) {
-        return pm;
+    let prefix = if default.as_deref() == Some(base) {
+        pm
+    } else {
+        format!("{pm} --campaigns {}", paths.shown(base))
+    };
+    if let Some(inst) = instance {
+        if crate::multi::active_instances(base).is_ok_and(|names| names.len() > 1) {
+            return format!("{prefix} --instance {inst}");
+        }
     }
-    format!("{pm} --campaigns {}", paths.shown(base))
+    prefix
 }
 
 /// The journey's events in order; lines that are not JSON objects are skipped.
@@ -137,33 +144,16 @@ pub struct Campaign {
 
 impl Campaign {
     pub fn open(base: &Path, executor: &str, paths: &Paths) -> Res<Campaign> {
-        let active = base.join("ACTIVE");
-        if !active.is_file() {
-            let paused = paused_instances(base)?;
-            let hint = if paused.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; paused: {} (resume one: {} resume <name> --reason <why>)",
-                    paused.join(", "),
-                    pm_prefix(paths, base)
-                )
-            };
-            return Err(PmError::usage(format!(
-                "{}: no active campaign{hint}",
-                active.display()
-            )));
-        }
-        let raw = fs::read(&active).map_err(|e| PmError::os(&e))?;
-        let text = String::from_utf8(raw)
-            .map_err(|e| PmError::Internal(format!("UnicodeDecodeError: {e}")))?;
-        let name = crate::py::strip(&text).to_string();
-        if name.is_empty() || !is_plain_name(&name) {
-            return Err(PmError::usage(format!(
-                "{}: not an instance name",
-                active.display()
-            )));
-        }
+        Self::open_instance(base, executor, paths, None)
+    }
+
+    pub fn open_instance(
+        base: &Path,
+        executor: &str,
+        paths: &Paths,
+        instance: Option<&str>,
+    ) -> Res<Campaign> {
+        let name = crate::multi::resolve_instance(base, paths, instance)?;
         let dir = base.join(&name);
         if !dir.is_dir() {
             return Err(PmError::usage(format!(
@@ -243,9 +233,10 @@ impl Campaign {
         Ok(guard)
     }
 
-    /// The command prefix printed in guidance, with --campaigns when it is not the default.
+    /// The command prefix printed in guidance, with `--campaigns` and `--instance` when needed.
     pub fn pm_prefix(&self) -> String {
-        pm_prefix(&self.paths, &self.base)
+        let inst = self.dir.file_name().and_then(|n| n.to_str());
+        pm_prefix(&self.paths, &self.base, inst)
     }
 
     pub fn save_decl(&self) -> Res<()> {

@@ -12,8 +12,13 @@ use crate::error::{PmError, Res};
 use crate::py::{as_obj, iterate, type_name, Obj};
 use crate::time::{parse_time, total_seconds, Moment};
 
-/// The events that move a whole campaign; the last one says whether it is open or paused.
-pub const CAMPAIGN_EVENTS: [&str; 3] = ["campaign-open", "campaign-pause", "campaign-resume"];
+/// The events that move a whole campaign; the last one says whether it is open, paused or closed.
+pub const CAMPAIGN_EVENTS: [&str; 4] = [
+    "campaign-open",
+    "campaign-pause",
+    "campaign-resume",
+    "campaign-close",
+];
 
 /// The journey's objects as the JSON list these functions take.
 pub fn json_list(items: &[Obj]) -> Value {
@@ -59,16 +64,16 @@ fn span(from: &str, to: &str) -> Value {
     Value::Array(vec![Value::from(from), Value::from(to)])
 }
 
-/// "open" or "paused" by the last campaign-level event, or None before the campaign is opened.
+/// "open", "paused" or "closed" by the last campaign-level event, or None before the campaign is opened.
 pub fn campaign_state(events: &Value) -> Res<Option<&'static str>> {
     let mut state = None;
     for event in &iterate(events)? {
         match field(event, "event")? {
             Some(Value::String(name)) if CAMPAIGN_EVENTS.contains(&name.as_str()) => {
-                state = Some(if name == "campaign-pause" {
-                    "paused"
-                } else {
-                    "open"
+                state = Some(match name.as_str() {
+                    "campaign-pause" => "paused",
+                    "campaign-close" => "closed",
+                    _ => "open",
                 });
             }
             _ => {}

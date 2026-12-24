@@ -58,9 +58,11 @@ fn doctor_ignores_other_sessions_and_earlier_bindings() {
     };
     assert_eq!(proven(&doctor(&sb)), ["ok", "ok"]);
     sb.at(12);
+    sb.ok(&["session", "unbind"]);
     sb.bind_to("codex", "other-session", sb.window_pid());
     assert_eq!(proven(&doctor(&sb)), ["unproven", "unproven"]);
     sb.at(20);
+    sb.ok(&["session", "unbind"]);
     sb.bind_to("codex", SESSION, sb.window_pid());
     assert_eq!(doctor(&sb)["stop_hook"]["state"], "unproven");
 }

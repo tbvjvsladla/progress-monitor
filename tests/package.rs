@@ -131,6 +131,24 @@ fn agy_stop_command(hooks_doc: &Value) -> String {
         .to_string()
 }
 
+fn pre_tool_command(hooks_doc: &Value) -> String {
+    hooks_doc["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("a PreToolUse hook command")
+        .to_string()
+}
+
+fn agy_pre_tool_command(hooks_doc: &Value) -> String {
+    assert_eq!(
+        hooks_doc["progress-monitor"]["PreToolUse"][0]["matcher"],
+        "*"
+    );
+    hooks_doc["progress-monitor"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("an agy PreToolUse hook command")
+        .to_string()
+}
+
 // -- RootDetection
 
 #[test]
@@ -242,6 +260,11 @@ fn codex_hook_points_at_the_skill() {
         stop_command(&data),
         ".agents/skills/progress-monitor/target/release/pm stop-hook --harness codex"
     );
+    assert_eq!(
+        pre_tool_command(&data),
+        ".agents/skills/progress-monitor/target/release/pm pre-tool-hook --harness codex"
+    );
+    assert_eq!(out["hooks"][0]["pre_tool"], "created");
     let harnesses: Vec<&str> = out["hooks"]
         .as_array()
         .unwrap()
@@ -261,6 +284,11 @@ fn agy_hook_points_at_the_skill() {
         agy_stop_command(&data),
         "skills/progress-monitor/target/release/pm stop-hook --harness agy"
     );
+    assert_eq!(
+        agy_pre_tool_command(&data),
+        "skills/progress-monitor/target/release/pm pre-tool-hook --harness agy"
+    );
+    assert_eq!(out["hooks"][0]["pre_tool"], "created");
     let harnesses: Vec<&str> = out["hooks"]
         .as_array()
         .unwrap()

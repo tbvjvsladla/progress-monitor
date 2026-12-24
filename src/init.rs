@@ -47,7 +47,7 @@ fn relative_from_dir(target: &Path, base: &Path) -> Option<String> {
     Some(crate::jsonio::path_text(&out))
 }
 
-/// The hook entries for one harness, pointing at this executable.
+/// The Stop, PostToolUse, and PreToolUse hook entries for one harness, pointing at this executable.
 pub fn hook_snippet(paths: &Paths, harness: &str) -> Value {
     if harness == "agy" {
         let rel = if paths.exe.strip_prefix(&paths.repo).is_ok() {
@@ -56,8 +56,17 @@ pub fn hook_snippet(paths: &Paths, harness: &str) -> Value {
         } else {
             crate::jsonio::path_text(&paths.exe)
         };
-        let command = format!("{rel} stop-hook --harness agy");
-        return serde_json::json!({TOOL: {"Stop": [{"type": "command", "command": command, "timeout": 30}]}});
+        let stop_cmd = format!("{rel} stop-hook --harness agy");
+        let pre_cmd = format!("{rel} pre-tool-hook --harness agy");
+        return serde_json::json!({
+            TOOL: {
+                "Stop": [{"type": "command", "command": stop_cmd, "timeout": 30}],
+                "PreToolUse": [{
+                    "matcher": "*",
+                    "hooks": [{"type": "command", "command": pre_cmd, "timeout": 30}],
+                }],
+            }
+        });
     }
     let rel = paths.pm_command();
     let program = if harness == "claude" {
@@ -69,7 +78,17 @@ pub fn hook_snippet(paths: &Paths, harness: &str) -> Value {
         let command = format!("{program} {hook} --harness {harness}");
         serde_json::json!([{"hooks": [{"type": "command", "command": command, "timeout": 30}]}])
     };
-    serde_json::json!({"hooks": {"Stop": entry("stop-hook"), "PostToolUse": entry("post-tool-hook")}})
+    let pre_cmd = format!("{program} pre-tool-hook --harness {harness}");
+    serde_json::json!({
+        "hooks": {
+            "Stop": entry("stop-hook"),
+            "PostToolUse": entry("post-tool-hook"),
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": pre_cmd, "timeout": 30}],
+            }],
+        }
+    })
 }
 
 /// Every path under `dir` (directory links are not entered), as relative components.
@@ -171,6 +190,13 @@ pub fn cmd_init(base: &Path, paths: &Paths, harness: &str, apply: bool) -> Res<O
             entry.insert("post_tool".into(), Value::from(post_tool));
             incomplete |= post_tool == "missing";
         }
+        let pre_tool = match state {
+            "created" | "would-create" => state,
+            _ if names_hook(&path, "pre-tool-hook", h)? => "present",
+            _ => "missing",
+        };
+        entry.insert("pre_tool".into(), Value::from(pre_tool));
+        incomplete |= pre_tool == "missing";
         entry.insert(
             "snippet".into(),
             if incomplete { snippet } else { Value::Null },

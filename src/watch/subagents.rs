@@ -193,7 +193,7 @@ fn open_call(harness: &str, record: &Path) -> Res<bool> {
 }
 
 /// The `session_meta` of a Codex rollout, its first line; empty while it is not written yet.
-fn session_meta(rollout: &Path) -> Res<Obj> {
+pub(crate) fn session_meta(rollout: &Path) -> Res<Obj> {
     if !rollout.is_file() {
         return Ok(Obj::new());
     }

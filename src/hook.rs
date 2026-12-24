@@ -10,7 +10,7 @@ use crate::campaign::Campaign;
 use crate::error::{PmError, Res};
 use crate::jsonio::{compact, digest};
 use crate::paths::Paths;
-use crate::pause::{answered_waits, json_list, pause_spans, phase_overdue};
+use crate::pause::{answered_waits, campaign_state, json_list, pause_spans, phase_overdue};
 use crate::py::{
     eq_str, ge_num, need, num, obj, opt_truthy, plus_one, py_eq, py_str, strip, Num, Obj,
 };
@@ -152,6 +152,9 @@ fn inc(map: &mut Obj, key: &str) -> Res<()> {
 
 /// Keep the agent going (guide or block), or let it stop (None).
 pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<Option<Decision>> {
+    if campaign_state(&json_list(camp.events()?))? != Some("open") {
+        return Ok(None);
+    }
     if harness == "agy" {
         let term = payload
             .get("terminationReason")
@@ -175,6 +178,33 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<O
     };
     if subagent_call(payload, harness)? {
         return Ok(None); // a subagent ending is not the chat stopping
+    }
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(notice) =
+        crate::multi::handover_notice(&camp.base, &camp.paths, &inst_name, harness, &session)?
+    {
+        return Ok(Some(Decision::Block(notice)));
+    }
+    let sessions = crate::multi::read_sessions(&camp.base)?;
+    if let Some(binding) = sessions
+        .get("bindings")
+        .and_then(Value::as_object)
+        .and_then(|b| b.get(&inst_name))
+        .and_then(Value::as_object)
+    {
+        if eq_str(binding.get("harness"), harness)
+            && eq_str(binding.get("session"), &session)
+            && binding
+                .get("handover")
+                .and_then(Value::as_object)
+                .is_some_and(|h| eq_str(h.get("status"), "yielded"))
+        {
+            return Ok(None);
+        }
     }
     hook_seen(camp, "stop", harness, &session)?;
     let mut monitor = camp.monitor()?;
@@ -322,7 +352,7 @@ pub fn hook_decision(camp: &mut Campaign, payload: &Obj, harness: &str) -> Res<O
 }
 
 /// The hook's input; text that is not a JSON object counts as an empty one.
-fn read_payload() -> Res<Obj> {
+pub(crate) fn read_payload() -> Res<Obj> {
     let mut raw = Vec::new();
     std::io::stdin()
         .read_to_end(&mut raw)
@@ -347,13 +377,75 @@ fn inside_worker() -> bool {
     std::env::var_os("PM_WORKER").is_some_and(|value| !value.is_empty())
 }
 
+/// Resolve `(instance, fenced)` for `stop-hook` and `post-tool-hook` across multi-line `ACTIVE`.
+fn route_hook_instance(base: &Path, harness: &str, payload: &Obj) -> Res<(Option<String>, bool)> {
+    let actives = crate::multi::active_instances(base)?;
+    if actives.is_empty() {
+        return Ok((None, false));
+    }
+    let (camp_id, _binding, fence) =
+        crate::multi::resolve_session_campaign(base, harness, payload)?;
+    if fence.is_some() {
+        return Ok((None, true));
+    }
+    if camp_id.is_some() {
+        return Ok((camp_id, false));
+    }
+    if actives.len() == 1 {
+        let sessions = crate::multi::read_sessions(base)?;
+        let only = &actives[0];
+        if let Some(existing) = sessions
+            .get("bindings")
+            .and_then(Value::as_object)
+            .and_then(|b| b.get(only))
+            .and_then(Value::as_object)
+        {
+            let session = payload
+                .get("session_id")
+                .filter(|v| crate::py::truthy(v))
+                .or_else(|| {
+                    payload
+                        .get("conversationId")
+                        .filter(|v| crate::py::truthy(v))
+                })
+                .map(|v| strip(&py_str(v)).to_string())
+                .unwrap_or_default();
+            if !eq_str(existing.get("harness"), harness)
+                || !eq_str(existing.get("session"), &session)
+            {
+                return Ok((None, false));
+            }
+        }
+        return Ok((Some(only.clone()), false));
+    }
+    Ok((None, false))
+}
+
 /// What the Stop hook answers, or None to let the session stop.
-fn stop_output(base: &Path, harness: &str, executor: &str, paths: &Paths) -> Res<Option<Value>> {
+fn stop_output(
+    base: &Path,
+    harness: &str,
+    executor: &str,
+    paths: &Paths,
+    routed_slot: &mut Option<String>,
+) -> Res<Option<Value>> {
     let payload = read_payload()?;
     if inside_worker() {
         return Ok(None);
     }
-    let mut camp = match Campaign::open(base, executor, paths) {
+    let (routed, fenced) = match route_hook_instance(base, harness, &payload) {
+        Ok(pair) => pair,
+        Err(PmError::Usage(_)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if fenced {
+        return Ok(None);
+    }
+    let Some(inst) = routed else {
+        return Ok(None);
+    };
+    *routed_slot = Some(inst.clone());
+    let mut camp = match Campaign::open_instance(base, executor, paths, Some(&inst)) {
         Ok(camp) => camp, // rule 1
         Err(PmError::Usage(_)) => return Ok(None),
         Err(err) => return Err(err),
@@ -381,12 +473,28 @@ fn post_tool_output(
     harness: &str,
     executor: &str,
     paths: &Paths,
+    routed_slot: &mut Option<String>,
 ) -> Res<Option<Value>> {
     let payload = read_payload()?;
     if inside_worker() || !base.join("ACTIVE").is_file() {
         return Ok(None);
     }
-    let mut camp = Campaign::open(base, executor, paths)?;
+    let (routed, fenced) = route_hook_instance(base, harness, &payload)?;
+    if fenced {
+        return Ok(Some(json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": format!(
+                    "[{TOOL}] session-fenced: 이 세션의 캠페인 소유권이 종료되었다. 작업을 중단한다."
+                ),
+            }
+        })));
+    }
+    let Some(inst) = routed else {
+        return Ok(None);
+    };
+    *routed_slot = Some(inst.clone());
+    let mut camp = Campaign::open_instance(base, executor, paths, Some(&inst))?;
     let _guard = camp.lock(Some(HOOK_LOCK_WAIT_S))?;
     let text = post_tool(&mut camp, &payload, harness, &System)?;
     Ok(text.map(|text| {
@@ -410,12 +518,22 @@ fn complain(text: &str) {
 }
 
 /// The hook fails open, but leaves the failure where the watcher's records are.
-fn record_failure(base: &Path, hook: &str, message: &str) {
+pub(crate) fn record_failure(base: &Path, hook: &str, message: &str, instance: Option<&str>) {
     complain(&format!("{hook} error, not blocking: {message}"));
-    let recorded = crate::watch::state::active_name(base).and_then(|name| {
-        let entry = [("hook", Value::from(hook)), ("error", Value::from(message))];
-        ledger(&base.join(name), obj(entry))
-    });
+    let recorded = (|| -> Res<()> {
+        let target_name = match instance {
+            Some(name) => Some(name.to_string()),
+            None => crate::multi::active_instances(base)?.into_iter().next(),
+        };
+        if let Some(name) = target_name {
+            let folder = base.join(&name);
+            if folder.is_dir() {
+                let entry = [("hook", Value::from(hook)), ("error", Value::from(message))];
+                ledger(&folder, obj(entry))?;
+            }
+        }
+        Ok(())
+    })();
     if let Err(err) = recorded {
         complain(&format!(
             "{hook} failure could not be recorded: {}",
@@ -429,10 +547,11 @@ fn record_failure(base: &Path, hook: &str, message: &str) {
 fn answer(
     base: &Path,
     hook: &str,
-    work: impl FnOnce() -> Res<Option<Value>> + std::panic::UnwindSafe,
+    work: impl FnOnce(&mut Option<String>) -> Res<Option<Value>> + std::panic::UnwindSafe,
 ) -> bool {
-    let printed = std::panic::catch_unwind(|| {
-        let Some(out) = work()? else {
+    let mut routed = None;
+    let printed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(out) = work(&mut routed)? else {
             return Ok(false);
         };
         let line = crate::jsonio::encode(&(compact(&out) + "\n"))?;
@@ -442,18 +561,18 @@ fn answer(
             .and_then(|()| stdout.flush())
             .map_err(|e| PmError::os(&e))?;
         Ok(true)
-    })
+    }))
     .unwrap_or_else(|_| Err(PmError::Internal("panic".into())));
     printed.unwrap_or_else(|err: PmError| {
-        record_failure(base, hook, &err.described());
+        record_failure(base, hook, &err.described(), routed.as_deref());
         false
     })
 }
 
 /// Never fails: a non-zero exit would be read by the harness as a block.
 pub fn stop_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
-    if !answer(base, "stop-hook", || {
-        stop_output(base, harness, executor, paths)
+    if !answer(base, "stop-hook", |routed| {
+        stop_output(base, harness, executor, paths, routed)
     }) {
         emit_hook_noop(harness);
     }
@@ -461,7 +580,7 @@ pub fn stop_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
 
 /// After a tool call: add a due briefing to the running turn. Never fails either.
 pub fn post_tool_hook(base: &Path, harness: &str, executor: &str, paths: &Paths) {
-    answer(base, "post-tool-hook", || {
-        post_tool_output(base, harness, executor, paths)
+    answer(base, "post-tool-hook", |routed| {
+        post_tool_output(base, harness, executor, paths, routed)
     });
 }

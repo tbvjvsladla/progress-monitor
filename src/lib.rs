@@ -26,6 +26,7 @@ mod leaves;
 pub mod lint;
 pub mod lock;
 pub mod manifest;
+pub mod multi;
 pub mod paths;
 pub mod pause;
 pub mod printable;
@@ -54,7 +55,7 @@ pub const REVIEW: [&str; 4] = ["none", "user-request", "high-impact", "judgment"
 pub const CELL_TYPES: [&str; 4] = ["build", "verify", "diagnose", "measure"];
 
 /// Events only the executor may write; `event` refuses them.
-pub const RESERVED_EVENTS: [&str; 35] = [
+pub const RESERVED_EVENTS: [&str; 40] = [
     "campaign-open",
     "phase-start",
     "phase-retry",
@@ -79,6 +80,7 @@ pub const RESERVED_EVENTS: [&str; 35] = [
     "hang",
     "monitor-release",
     "brief",
+    "campaign-close",
     "campaign-pause",
     "campaign-resume",
     "cell-type-set",
@@ -90,6 +92,10 @@ pub const RESERVED_EVENTS: [&str; 35] = [
     "policy-set",
     "approval",
     "approval-revoke",
+    "session-handover",
+    "session-handover-request",
+    "session-yield",
+    "resource-reclaimed",
 ];
 
 /// Decisions a person may approve in advance. Every other kind, and `hang`, always goes to the person.

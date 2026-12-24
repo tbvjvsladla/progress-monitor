@@ -18,7 +18,7 @@ use crate::flow::{misplaced, misplaced_cells, missing_environments, phase_blocke
 use crate::jsonio::{os_text, read_json, write_json};
 use crate::paths::Paths;
 use crate::pause::{campaign_state, json_list};
-use crate::proc::execute;
+use crate::proc::execute_with_env;
 use crate::py::{
     as_list, as_obj, as_obj_mut, eq_str, is_int, is_plain_name, list_or_empty, need, obj, plus_one,
     py_eq, py_repr, py_str, repr_str, strip, truthy, Num, Obj,
@@ -59,6 +59,22 @@ fn is_state(map: &Obj, state: &str) -> Res<bool> {
 }
 
 pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
+    let bind_harness = args.opt("--harness");
+    let bind_session_id = args.opt("--session");
+    let bind_pid = args.opt("--pid").map(parse_int).transpose()?;
+    if bind_session_id.is_some() && bind_harness.is_none() {
+        return Err(PmError::usage("open --session requires --harness"));
+    }
+    let resolved_session = match bind_harness {
+        Some(h) => Some(crate::multi::session_from_env(h, bind_session_id)?),
+        None => None,
+    };
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _root = crate::lock::take_root(&camp.base, None)?;
     let _guard = camp.lock(None)?;
     if camp
         .events()?
@@ -66,6 +82,10 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
         .any(|e| eq_str(e.get("event"), "campaign-open"))
     {
         return Err(PmError::refused("already-open", vec![]));
+    }
+    crate::multi::check_target_exclusivity(&camp.base, &camp.paths, &inst_name, &camp.decl)?;
+    if let (Some(h), Some(ref s)) = (bind_harness, &resolved_session) {
+        crate::multi::validate_session_bind(&camp.base, &camp.paths, &inst_name, h, s)?;
     }
     let groups = camp.group_names()?;
     let mut ids = Vec::new();
@@ -192,6 +212,7 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
     }
     let monitor = camp.monitor()?;
     camp.save_monitor(&monitor)?;
+    crate::multi::add_active(&camp.base, &inst_name)?;
     let mut cells = Vec::new();
     for c in camp.cells()? {
         cells.push(Value::Object(obj([
@@ -208,7 +229,29 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
             ("briefing_source", v(source)),
         ],
     )?;
-    Ok(obj([
+    let binding = if let (Some(h), Some(ref s)) = (bind_harness, &resolved_session) {
+        let base = camp.base.clone();
+        let paths = camp.paths.clone();
+        let executor = camp.executor.clone();
+        let (b, _) = crate::multi::bind_session(
+            &base,
+            &paths,
+            &inst_name,
+            h,
+            s,
+            crate::multi::BindOptions {
+                pid: bind_pid,
+                sync_watch: true,
+                executor: &executor,
+                camp_locked: true,
+            },
+            Some(camp),
+        )?;
+        Some(b)
+    } else {
+        None
+    };
+    let mut result = obj([
         ("ok", Value::Bool(true)),
         (
             "campaign",
@@ -216,7 +259,86 @@ pub fn cmd_open(camp: &mut Campaign, args: &Args) -> Out {
         ),
         ("briefing", Value::Object(briefing)),
         ("briefing_source", v(source)),
-    ]))
+    ]);
+    if let Some(b) = binding {
+        result.insert("binding".into(), Value::Object(b));
+    }
+    Ok(result)
+}
+
+/// Close the campaign: stop any watcher worker, emit `campaign-close`, unbind session, remove from `ACTIVE`.
+pub fn cmd_close(camp: &mut Campaign, args: &Args) -> Out {
+    let reason = args
+        .opt("--reason")
+        .map(strip)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _root = crate::lock::take_root(&camp.base, None)?;
+    let _guard = camp.lock(None)?;
+    let events = camp.events()?.clone();
+    if !events
+        .iter()
+        .any(|e| eq_str(e.get("event"), "campaign-open"))
+    {
+        return Err(PmError::refused("not-open", vec![]));
+    }
+    let final_gate = camp.gate(FINAL)?;
+    if !eq_str(final_gate.get("state"), "passed") && reason.is_none() {
+        return Err(PmError::refused(
+            "final-not-passed",
+            vec![
+                (
+                    "state",
+                    final_gate.get("state").cloned().unwrap_or(Value::Null),
+                ),
+                (
+                    "hint",
+                    v("run final run first, or close anyway with --reason <why>"),
+                ),
+            ],
+        ));
+    }
+    let mut groups = camp.group_names()?;
+    groups.push(FINAL.to_string());
+    let mut running = Vec::new();
+    for name in groups {
+        if running_elsewhere(&camp.gate(&name)?)? {
+            running.push(name);
+        }
+    }
+    if !running.is_empty() {
+        return Err(PmError::refused(
+            "gate-running",
+            vec![
+                ("groups", list_str(&running)),
+                ("hint", v("close after the run ends")),
+            ],
+        ));
+    }
+    let state = campaign_state(&json_list(&events))?;
+    crate::watch::commands::on_pause(camp)?;
+    if state != Some("closed") {
+        let mut fields = Vec::new();
+        if let Some(ref r) = reason {
+            fields.push(("reason", Value::from(r.as_str())));
+        }
+        camp.emit("campaign-close", fields)?;
+    }
+    crate::multi::remove_active(&camp.base, &inst_name)?;
+    crate::multi::unbind_session(&camp.base, &inst_name)?;
+    let mut result = obj([("ok", Value::Bool(true)), ("closed", v(&inst_name))]);
+    if state == Some("closed") {
+        result.insert(
+            "note".into(),
+            v("the campaign was already closed; only ACTIVE was cleared"),
+        );
+    }
+    Ok(result)
 }
 
 /// A command-line int (checked by the parser already).
@@ -236,16 +358,20 @@ pub fn positive_or_null(text: &str) -> Res<Value> {
     })
 }
 
-/// Step the campaign aside without closing it: write campaign-pause, then clear ACTIVE.
+/// Step the campaign aside without closing it: write campaign-pause, then remove this instance from ACTIVE.
 pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
     let why = args.opt("--reason").unwrap_or("");
     if strip(why).is_empty() {
         return Err(PmError::usage("pause needs a --reason"));
     }
+    let _root = crate::lock::take_root(&camp.base, None)?;
     let _guard = camp.lock(None)?;
     let Some(state) = campaign_state(&json_list(camp.events()?))? else {
         return Err(PmError::refused("not-open", vec![]));
     };
+    if state == "closed" {
+        return Err(PmError::refused("already-closed", vec![]));
+    }
     let mut groups = camp.group_names()?;
     groups.push(FINAL.to_string());
     let mut running = Vec::new();
@@ -273,7 +399,10 @@ pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
         ("paused", v(&name)),
         (
             "resume",
-            Value::from(format!("{} resume {name} --reason <why>", camp.pm_prefix())),
+            Value::from(format!(
+                "{} resume {name} --reason <why>",
+                pm_prefix(&camp.paths, &camp.base, None)
+            )),
         ),
     ]);
     crate::watch::commands::on_pause(camp)?;
@@ -286,7 +415,8 @@ pub fn cmd_pause(camp: &mut Campaign, args: &Args) -> Out {
             v("the campaign was already paused; only ACTIVE was cleared"),
         );
     }
-    remove_if_present(&camp.base.join("ACTIVE"))?;
+    crate::multi::remove_active(&camp.base, &name)?;
+    crate::multi::unbind_session(&camp.base, &name)?;
     Ok(result)
 }
 
@@ -298,9 +428,7 @@ pub fn remove_if_present(path: &Path) -> Res<()> {
     }
 }
 
-/// Make a paused campaign active again: write ACTIVE, then campaign-resume, then reset
-/// the stall counters. ACTIVE is empty, or names this campaign when an earlier resume
-/// stopped before its event, so it opens its campaign itself.
+/// Make a paused campaign active again: check target exclusivity, add to ACTIVE, write campaign-resume.
 pub fn cmd_resume(base: &Path, executor: &str, paths: &Paths, args: &Args) -> Out {
     let name = args.pos(0);
     if !is_plain_name(name) {
@@ -314,53 +442,22 @@ pub fn cmd_resume(base: &Path, executor: &str, paths: &Paths, args: &Args) -> Ou
         return Err(PmError::usage("resume needs a --reason"));
     }
     let dir = base.join(os_text(name));
-    if !dir.join("campaign.json").is_file() {
+    let decl_path = dir.join("campaign.json");
+    if !decl_path.is_file() {
         return Err(PmError::usage(format!(
             "{}: not a campaign instance",
             dir.display()
         )));
     }
-    let active = base.join("ACTIVE");
-    let current = crate::watch::state::current_name(base)?;
-    if !current.is_empty() && current != name {
-        return Err(PmError::refused(
-            "another-campaign-active",
-            vec![
-                ("campaign", v(&current)),
-                (
-                    "hint",
-                    Value::from(format!(
-                        "pause it first: {} pause --reason <why>",
-                        pm_prefix(paths, base)
-                    )),
-                ),
-            ],
-        ));
-    }
-    let wrote = current.is_empty();
-    if wrote {
-        fs::write(&active, format!("{name}\n")).map_err(|e| PmError::os(&e))?;
-    }
-    let mut reached = false;
-    let outcome = resume_event(base, executor, paths, name, why, &mut reached);
-    if wrote && !reached {
-        // nothing else changed; leave ACTIVE as it was
-        remove_if_present(&active)?;
-    }
-    outcome
-}
-
-/// The part of `resume` that runs on the campaign ACTIVE names. `reached` turns true once
-/// ACTIVE is to stay: from there on a stopped resume goes on from its event.
-fn resume_event(
-    base: &Path,
-    executor: &str,
-    paths: &Paths,
-    name: &str,
-    why: &str,
-    reached: &mut bool,
-) -> Out {
-    let mut camp = Campaign::open(base, executor, paths)?;
+    let _root = crate::lock::take_root(base, None)?;
+    let Value::Object(decl) = read_json(&decl_path, None)? else {
+        return Err(PmError::usage(format!(
+            "{}: must be a JSON object",
+            decl_path.display()
+        )));
+    };
+    crate::multi::check_target_exclusivity(base, paths, name, &decl)?;
+    let mut camp = Campaign::open_instance(base, executor, paths, Some(name))?;
     let _guard = camp.lock(None)?;
     let events = camp.events()?.clone();
     let state = campaign_state(&json_list(&events))?;
@@ -381,7 +478,7 @@ fn resume_event(
         Some(at) => crate::py::float_value(seconds_between(at, now()?)),
         None => Value::Null,
     };
-    *reached = true;
+    crate::multi::add_active(base, name)?;
     let fields = vec![("reason", v(why)), ("paused_seconds", seconds.clone())];
     match camp.try_emit("campaign-resume", fields) {
         Ok(_) => {}
@@ -637,11 +734,22 @@ pub fn cmd_phase_close(camp: &mut Campaign, args: &Args) -> Out {
     };
     let timeout = camp.budget_value("check_timeout_s");
     let root = camp.root.clone();
-    let done = execute(
+    let inst_name = camp
+        .dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let base_text = crate::jsonio::path_text(&camp.base);
+    let run_env = [
+        ("PM_INSTANCE", inst_name.as_str()),
+        ("PM_CAMPAIGNS_DIR", base_text.as_str()),
+    ];
+    let done = execute_with_env(
         &check,
         &root,
         &timeout,
         &camp.dir.join(crate::jsonio::os_text(&log)),
+        Some(&run_env),
     )?;
     let ok = done.error.is_none() && done.exit_code == Some(0) && done.output.contains(&expect);
     let state = {

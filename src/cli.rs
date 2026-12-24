@@ -24,11 +24,16 @@ pub struct Args {
     options: HashMap<String, String>,
     multi_options: HashMap<String, Vec<String>>,
     flags: HashSet<String>,
+    global_instance: Option<String>,
 }
 
 impl Args {
     pub fn pos(&self, i: usize) -> &str {
         self.positionals.get(i).map_or("", String::as_str)
+    }
+
+    pub fn opt_pos(&self, i: usize) -> Option<&str> {
+        self.positionals.get(i).map(String::as_str)
     }
 
     pub fn opt(&self, name: &str) -> Option<&str> {
@@ -42,6 +47,10 @@ impl Args {
     pub fn flag(&self, name: &str) -> bool {
         self.flags.contains(name)
     }
+
+    pub fn global_instance(&self) -> Option<&str> {
+        self.global_instance.as_deref()
+    }
 }
 
 enum ParseEnd {
@@ -51,6 +60,7 @@ enum ParseEnd {
 
 struct Parsed {
     campaigns: Option<String>,
+    instance: Option<String>,
     executor: Option<String>,
     leaf: &'static Leaf,
     args: Args,
@@ -111,8 +121,8 @@ fn take_value(
 }
 
 fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
-    let global = ["--campaigns", "--executor", "-h", "--help"];
-    let (mut campaigns, mut executor) = (None, None);
+    let global = ["--campaigns", "--instance", "--executor", "-h", "--help"];
+    let (mut campaigns, mut instance, mut executor) = (None, None, None);
     let mut i = 0;
     while i < argv.len() {
         let arg = &argv[i];
@@ -126,6 +136,7 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
         match name {
             "-h" | "--help" => return Err(ParseEnd::Help),
             "--campaigns" => campaigns = Some(take_value(argv, &mut i, name, inline, &global)?),
+            "--instance" => instance = Some(take_value(argv, &mut i, name, inline, &global)?),
             "--executor" => executor = Some(take_value(argv, &mut i, name, inline, &global)?),
             _ => return Err(ParseEnd::Error(format!("unrecognized arguments: {arg}"))),
         }
@@ -171,8 +182,21 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
     while j < rest.len() {
         let arg = &rest[j];
         if only_positional || !looks_optional(arg, &known) {
-            if leaf.positionals.len() > args.positionals.len() {
+            if args.positionals.len() < leaf.positionals.len() {
                 args.positionals.push(arg.clone());
+            } else if args.positionals.len() == leaf.positionals.len() {
+                if let Some((opt_name, choices)) = leaf.optional_positional {
+                    if let Some(valid) = choices {
+                        if !valid.contains(&arg.as_str()) {
+                            return Err(ParseEnd::Error(format!(
+                                "argument {opt_name}: invalid choice: {arg}"
+                            )));
+                        }
+                    }
+                    args.positionals.push(arg.clone());
+                } else {
+                    extra.push(arg.clone());
+                }
             } else {
                 extra.push(arg.clone());
             }
@@ -275,8 +299,10 @@ fn parse(argv: &[String]) -> Result<Parsed, ParseEnd> {
         }
         _ => {}
     }
+    args.global_instance = instance.clone();
     Ok(Parsed {
         campaigns,
+        instance,
         executor,
         leaf,
         args,
@@ -333,10 +359,12 @@ fn failure(text: String) -> Obj {
     crate::py::obj([("ok", Value::Bool(false)), ("error", Value::from(text))])
 }
 
+const READ_ONLY_COMMANDS: [&str; 3] = ["status", "metrics", "history"];
+
 /// Whether the arguments name a hook, which must end with 0 whatever happens.
 pub fn names_hook(argv: &[String]) -> bool {
     argv.iter()
-        .any(|a| a == "stop-hook" || a == "post-tool-hook")
+        .any(|a| a == "stop-hook" || a == "post-tool-hook" || a == "pre-tool-hook")
 }
 
 /// Run the executor with these arguments (without the program name). Returns the exit code.
@@ -351,6 +379,12 @@ pub fn main(argv: &[String]) -> i32 {
         }
         Err(ParseEnd::Error(text)) => {
             let _ = writeln!(std::io::stderr(), "pm: error: {text}\n(see pm --help)");
+            if hook_named
+                && argv.iter().any(|a| a == "pre-tool-hook")
+                && argv.iter().any(|a| a == "agy")
+            {
+                crate::multi::emit_agy_allow();
+            }
             return if hook_named { 0 } else { 2 };
         }
     };
@@ -360,12 +394,14 @@ pub fn main(argv: &[String]) -> i32 {
         let _ = writeln!(std::io::stderr(), "[{TOOL}] {command}: {why}");
         if parsed.leaf.special == Special::StopHook {
             crate::hook::emit_hook_noop(harness.unwrap_or("claude"));
+        } else if parsed.leaf.special == Special::PreToolHook && harness == Some("agy") {
+            crate::multi::emit_agy_allow();
         }
         0
     };
     let is_hook = matches!(
         parsed.leaf.special,
-        Special::StopHook | Special::PostToolHook
+        Special::StopHook | Special::PostToolHook | Special::PreToolHook
     );
     let executor = parsed
         .executor
@@ -415,6 +451,10 @@ pub fn main(argv: &[String]) -> i32 {
             crate::hook::post_tool_hook(&base, harness.unwrap_or("claude"), &executor, &paths);
             return 0;
         }
+        Special::PreToolHook => {
+            crate::multi::pre_tool_hook(&base, harness.unwrap_or("claude"), &executor, &paths);
+            return 0;
+        }
         Special::Init => {
             // the baseline caught only its Usage here; an OS error ended uncaught
             let (result, code) = match crate::init::cmd_init(
@@ -437,10 +477,31 @@ pub fn main(argv: &[String]) -> i32 {
             let alert = parsed.leaf.path[1] == "alert";
             crate::watch::commands::scheduled(&base, &executor, &paths, &parsed.args, alert)
         }
+        Special::WatchOverview => crate::watch::commands::cmd_overview(&base, &executor, &paths),
+        Special::Multi => {
+            let handler = parsed
+                .leaf
+                .multi_handler
+                .expect("every multi leaf has a multi_handler");
+            handler(&base, &executor, &paths, &parsed.args)
+        }
         Special::None => {
-            let handler = parsed.leaf.handler.expect("every plain leaf has a handler");
-            Campaign::open(&base, &executor, &paths)
-                .and_then(|mut camp| handler(&mut camp, &parsed.args))
+            if parsed.leaf.path == ["status"] && parsed.args.flag("--all") {
+                crate::status::cmd_status_all(&base, &executor, &paths)
+            } else {
+                let handler = parsed.leaf.handler.expect("every plain leaf has a handler");
+                let is_read_only = READ_ONLY_COMMANDS.contains(&parsed.leaf.path[0])
+                    || parsed.leaf.path == ["watch", "doctor"];
+                Campaign::open_instance(&base, &executor, &paths, parsed.instance.as_deref())
+                    .and_then(|mut camp| {
+                        if !is_read_only {
+                            let inst_name =
+                                camp.dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                            crate::multi::check_session_fence(&base, inst_name, None, None)?;
+                        }
+                        handler(&mut camp, &parsed.args)
+                    })
+            }
         }
     };
     let (result, code) = match outcome {
